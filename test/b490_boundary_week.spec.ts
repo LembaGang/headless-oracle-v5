@@ -7,6 +7,8 @@
 //   - alwaysOpen: OPEN at every instant;
 //   - a rest day (weekends), then a year with no holiday list (UNKNOWN), then
 //     a holiday: CLOSED;
+//   - a date with special sessions (B-499): OPEN inside one of its windows,
+//     CLOSED outside all of them (checked before the holiday list);
 //   - an early-close day: OPEN in [open, early close);
 //   - an overnight venue (Sun 17:00 to Fri 16:00 local, daily break
 //     [close, open)): before the close, OPEN when yesterday was a trading
@@ -37,6 +39,8 @@ function expected(mic: string, t: Date): 'OPEN' | 'CLOSED' | 'UNKNOWN' {
 	if (rest.includes(l.weekday)) return 'CLOSED';
 	const hol = c.holidays[l.year];
 	if (!hol) return 'UNKNOWN';
+	const sp = c.specialSessions?.find((s) => s.date === l.date);
+	if (sp) return sp.windows.some((x) => l.minutes >= x.startHour * 60 + x.startMinute && l.minutes < x.endHour * 60 + x.endMinute) ? 'OPEN' : 'CLOSED';
 	if (hol.includes(l.date)) return 'CLOSED';
 	const open = c.openHour * 60 + c.openMinute;
 	const close = c.closeHour * 60 + c.closeMinute;
@@ -80,6 +84,7 @@ describe('B-490 (2): every exchange, four full weeks, every boundary minute and 
 				const edges = [0, 24 * 60, c.openHour * 60 + c.openMinute, c.closeHour * 60 + c.closeMinute];
 				if (c.lunchBreak) edges.push(c.lunchBreak.startHour * 60 + c.lunchBreak.startMinute, c.lunchBreak.endHour * 60 + c.lunchBreak.endMinute);
 				for (const h of c.halfDays ?? []) edges.push(h.closeHour * 60 + h.closeMinute);
+				for (const x of c.specialSessions ?? []) for (const v of x.windows) edges.push(v.startHour * 60 + v.startMinute, v.endHour * 60 + v.endMinute);
 				const probe = new Set<number>();
 				for (const e of edges) for (const d of [-1, 0, 1]) probe.add(((e + d) % 1440 + 1440) % 1440);
 				const bad: string[] = [];

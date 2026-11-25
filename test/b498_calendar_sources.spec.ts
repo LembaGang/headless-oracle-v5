@@ -26,7 +26,7 @@ type Venue = {
 	lunch_break: { start: string; end: string } | null;
 	alwaysOpen?: boolean;
 	overnightSession?: boolean;
-	years: Record<string, { holidays: { date: string; weekday: string; source: Src; second_source?: Src }[]; early_closes: { date: string; close: string; source: Src }[] }>;
+	years: Record<string, { holidays: { date: string; weekday: string; source: Src; second_source?: Src }[]; early_closes: { date: string; close: string; source: Src }[]; special_sessions?: { date: string; weekday: string; windows: { start: string; end: string }[]; source: Src }[] }>;
 	years_without_list?: Record<string, unknown>;
 	weekends_source: Src;
 	lunch_break_source: Src;
@@ -65,6 +65,11 @@ function disagreements(mic: string, c: ReturnType<typeof scheduleConfigFor>, s: 
 	const srcHalf = new Set(Object.values(s.years).flatMap((y) => y.early_closes.map((e) => `${e.date} ${e.close}`)));
 	for (const e of codeHalf) if (!srcHalf.has(e)) bad.push(`${mic} early close ${e}: in the code, no source entry`);
 	for (const e of srcHalf) if (!codeHalf.has(e)) bad.push(`${mic} early close ${e}: source entry, not in the code`);
+	// B-499: per-date session windows, compared as whole entries in both directions.
+	const codeSpecial = new Set((c.specialSessions ?? []).map((x) => `${x.date} ${x.windows.map((w) => `${hm(w.startHour, w.startMinute)}-${hm(w.endHour, w.endMinute)}`).join(',')}`));
+	const srcSpecial = new Set(Object.values(s.years).flatMap((y) => (y.special_sessions ?? []).map((x) => `${x.date} ${x.windows.map((w) => `${w.start}-${w.end}`).join(',')}`)));
+	for (const e of codeSpecial) if (!srcSpecial.has(e)) bad.push(`${mic} special session ${e}: in the code, no source entry`);
+	for (const e of srcSpecial) if (!codeSpecial.has(e)) bad.push(`${mic} special session ${e}: source entry, not in the code`);
 	return bad;
 }
 
@@ -88,6 +93,12 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 		expect(disagreements('XNSE', c, srcLess)).toEqual(['XNSE holiday 2026-11-24: in the code, no source entry']);
 		const cboLess = { ...scheduleConfigFor('XCBO')!, halfDays: scheduleConfigFor('XCBO')!.halfDays!.slice(1) };
 		expect(disagreements('XCBO', cboLess, VENUES.XCBO)).toEqual(['XCBO early close 2026-11-27 13:00: source entry, not in the code']);
+		// B-499: and when one special session is removed from the code, or its window changed.
+		const cbt = scheduleConfigFor('XCBT')!;
+		const cbtLess = { ...cbt, specialSessions: cbt.specialSessions!.filter((x) => x.date !== '2026-12-24') };
+		expect(disagreements('XCBT', cbtLess, VENUES.XCBT)).toEqual(['XCBT special session 2026-12-24 00:00-12:15: source entry, not in the code']);
+		const cbtMoved = { ...cbt, specialSessions: cbt.specialSessions!.map((x) => x.date === '2026-12-24' ? { ...x, windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] } : x) };
+		expect(disagreements('XCBT', cbtMoved, VENUES.XCBT)).toEqual(['XCBT special session 2026-12-24 00:00-16:00: in the code, no source entry', 'XCBT special session 2026-12-24 00:00-12:15: source entry, not in the code']);
 	});
 
 	it('every entry carries its source: a confidence class and a check reference; a sourced entry has a publisher, a URL or the note that the check did not record one, and the date read', () => {
@@ -113,13 +124,25 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 		expect(bad).toEqual([]);
 	});
 
+	it('B-499: every special session is sourced to CME\'s page as read on 2026-11-24, with its deciding words, and only XCBT and XNYM have any', () => {
+		const bad: string[] = [];
+		for (const [mic, v] of Object.entries(VENUES)) for (const [y, yd] of Object.entries(v.years)) for (const x of yd.special_sessions ?? []) {
+			if (!['XCBT', 'XNYM'].includes(mic)) bad.push(`${mic} ${x.date}: a special session outside XCBT and XNYM`);
+			const s = x.source;
+			if (!s || s.url !== 'https://www.cmegroup.com/trading-hours.html' || s.date_read !== '2026-11-24' || !s.publisher || !s.how_read || !s.quote || !s.confidence || !s.check_ref || s.page_date === null) bad.push(`${mic} ${y} special ${x.date}: incomplete source`);
+		}
+		for (const mic of scheduleMics()) if ((scheduleConfigFor(mic)!.specialSessions ?? []).length && !scheduleConfigFor(mic)!.overnightSession) bad.push(`${mic}: special sessions on a venue that is not overnight`);
+		expect(bad).toEqual([]);
+	});
+
 	it('no holiday is listed on a venue\'s own weekend day (ruling R7), and each stated weekday is right', () => {
 		const bad: string[] = [];
 		for (const mic of scheduleMics()) {
 			const c = scheduleConfigFor(mic)!;
 			const rest = c.weekends ?? ['Sat', 'Sun'];
 			for (const list of Object.values(c.holidays)) for (const d of list) if (rest.includes(dow(d))) bad.push(`${mic} ${d} is a ${dow(d)}`);
-			for (const yd of Object.values(VENUES[mic].years)) for (const h of [...yd.holidays, ...yd.early_closes]) if (h.weekday !== dow(h.date)) bad.push(`${mic} ${h.date} stated ${h.weekday}`);
+			for (const yd of Object.values(VENUES[mic].years)) for (const h of [...yd.holidays, ...yd.early_closes, ...(yd.special_sessions ?? [])]) if (h.weekday !== dow(h.date)) bad.push(`${mic} ${h.date} stated ${h.weekday}`);
+			for (const x of c.specialSessions ?? []) if (rest.includes(dow(x.date))) bad.push(`${mic} special session ${x.date} is a ${dow(x.date)}`);
 		}
 		expect(bad).toEqual([]);
 	});

@@ -9290,7 +9290,101 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"special_sessions": [
+						{
+							"date": "2026-11-26",
+							"weekday": "Thu",
+							"name": "Thanksgiving: halt 12:00, reopen 17:00",
+							"product_class": "Interest Rates and Equities rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "12:00"
+								},
+								{
+									"start": "17:00",
+									"end": "24:00"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Interest Rates, Thursday column: \"TRADE DATE: FRI 27 NOV 12:00 PREOPEN 17:00 OPEN\"; Wednesday column: \"TRADE DATE: WED 25 NOV 16:00 CLOSED TRADE DATE: FRI 27 NOV 16:45 PREOPEN 17:00 OPEN\" (Equities identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 1 (Thanksgiving); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-11-27",
+							"weekday": "Fri",
+							"name": "Thanksgiving Friday: close 12:15",
+							"product_class": "Interest Rates and Equities rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "12:15"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Interest Rates, Friday column: \"TRADE DATE: FRI 27 NOV 12:15 CLOSED\" (Equities identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 1 (Thanksgiving); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-12-24",
+							"weekday": "Thu",
+							"name": "Christmas Eve: close 12:15, no evening session",
+							"product_class": "Interest Rates and Equities rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "12:15"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Interest Rates: \"TRADE DATE: THU 24 DEC 12:15 CLOSED\", no later entry in the Christmas table (Equities identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 2 (Christmas); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-12-31",
+							"weekday": "Thu",
+							"name": "New Year's Eve: close 16:00, no evening session",
+							"product_class": "Interest Rates and Equities rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "16:00"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Interest Rates: \"TRADE DATE: THU 31 DEC 16:00 CLOSED\", no later entry in the New Year table (Equities identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 3 (New Year); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						}
+					]
 				},
 				"2027": {
 					"holidays": [
@@ -9415,7 +9509,8 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"special_sessions": []
 				}
 			}
 		},
@@ -9583,7 +9678,101 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"special_sessions": [
+						{
+							"date": "2026-11-26",
+							"weekday": "Thu",
+							"name": "Thanksgiving: halt 13:30, reopen 17:00",
+							"product_class": "Energy and Metals rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "13:30"
+								},
+								{
+									"start": "17:00",
+									"end": "24:00"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Energy, Thursday column: \"TRADE DATE: FRI 27 NOV 13:30 PREOPEN 17:00 OPEN\"; Wednesday column: \"TRADE DATE: WED 25 NOV 16:00 CLOSED TRADE DATE: FRI 27 NOV 16:45 PREOPEN 17:00 OPEN\" (Metals identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 1 (Thanksgiving); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-11-27",
+							"weekday": "Fri",
+							"name": "Thanksgiving Friday: close 13:45",
+							"product_class": "Energy and Metals rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "13:45"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Energy, Friday column: \"TRADE DATE: FRI 27 NOV 13:45 CLOSED\" (Metals identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 1 (Thanksgiving); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-12-24",
+							"weekday": "Thu",
+							"name": "Christmas Eve: close 12:45, no evening session",
+							"product_class": "Energy and Metals rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "12:45"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Energy: \"TRADE DATE: THU 24 DEC 12:45 CLOSED\", no later entry in the Christmas table (Metals identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 2 (Christmas); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						},
+						{
+							"date": "2026-12-31",
+							"weekday": "Thu",
+							"name": "New Year's Eve: close 16:00, no evening session",
+							"product_class": "Energy and Metals rows (identical)",
+							"windows": [
+								{
+									"start": "00:00",
+									"end": "16:00"
+								}
+							],
+							"source": {
+								"publisher": "CME Group, \"Holiday and Trading Hours\" (Globex holiday schedule, product table)",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "not shown on the page (it says hours are usually finalized about two weeks before the holiday)",
+								"date_read": "2026-11-24",
+								"how_read": "read in a browser on 2026-11-24, read only; page text extracted with document.body.innerText about 10:52 to 10:54 UTC. The page lays the three days out as columns and the extraction flattens them into blocks in column order; the block-to-day assignment is an interpretation (reading I1: blocks 1, 2, 3 = the table's first, second, third day column)",
+								"quote": "Energy: \"TRADE DATE: THU 31 DEC 16:00 CLOSED\", no later entry in the New Year table (Metals identical)",
+								"confidence": "OFFICIAL PAGE READ; COLUMN ASSIGNMENT INTERPRETED",
+								"check_ref": "CME_PAGE_2026-11-24_holiday_tables.md Table 3 (New Year); CME_COMPARE_2026-11-24.md section 3; CHECK2_CME_2026-11-24.md section 1 (I1); FACTS_B499_2026-11-25.md"
+							}
+						}
+					]
 				},
 				"2027": {
 					"holidays": [
@@ -9708,7 +9897,8 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"special_sessions": []
 				}
 			}
 		},
@@ -9828,6 +10018,7 @@
 		"XKRX 2027 is the KASI preliminary list (ruling R6); XSHG and XSHE 2027 come from the State Council notice of 5 Nov 2026 (ruling R6); the exchanges' own 2027 notices were not found on the pages read on 2026-11-21.",
 		"XDFM 2 and 3 Mar 2026, a fact and not a calendar entry: trading on DFM was suspended on both days by an unscheduled closure. DFM Circular No 03/2026 \"Market closure\" (Issuance Date 01/03/2026; https://assets.dfm.ae/docs/default-source/circulars/dfm/03-2026-market-closure-final-e.pdf, raw PDF) says: \"DFM confirms that trading on the Dubai Financial Market will be suspended effective Monday, 2 March 2026 and on Tuesday 3 March 2026, in line with the Authority’s decision.\" DFM Circular No 05/2026 \"Resumption of Trading\" (Issuance Date 03/03/2026; https://assets.dfm.ae/docs/default-source/circulars/05-2026-resumption-of-trading-english.pdf, raw PDF) says: \"DFM announces the resumption of trading on the Dubai Financial Market on Wednesday, 4 March 2026.\" A schedule calendar cannot foresee such a closure, and XDFM was not yet in the code then (it was added on 17 Mar 2026).",
 		"Served text outside MARKET_CONFIGS described XDFM as having a Fri/Sat weekend and a 14:00 close, and XSES as having no lunch break, at 1ce6d80 (src/index.ts about lines 9495, 9593-9594, 11732, 21402 there). B-498 (1) changes data only; the served text is corrected in a separate commit. Not corrected by B-498 and still contradicting MARKET_CONFIGS in /llms-full.txt: XBSP close 17:00 (data 17:55), XMIL close 17:30 (data 17:35), XCBT and XNYM weekend Sat/Sun (data Sat, Sunday opening 17:00 CT); and the /v5/changelog 5.0 line \"Fri/Sat for XSAU, XDFM\". The XCBO timezone in /llms-full.txt (America/Chicago, against America/New_York in the data) was made to agree with the code in the served-text commit; neither check gives a time zone from Cboe's own hours page (first check line 266 and second check line 20 quote \"9:30 a.m. 4:15 p.m.\" with no zone), and the Eastern-time wording in the checks' Cboe material concerns early-close times only: the FX News Group report quoted at second check line 20 (\"RTH for these options will end at 1:00 p.m. ET\") and the second check's own summary at line 21.",
-		"XDFM 2026: DFM's own per-holiday circulars were read on 2026-11-21 (raw PDFs from assets.dfm.ae; neither check had read them). 06/2026 (17/03/2026) confirms 19 and 20 Mar. 08/2026 (19/05/2026) confirms 26 to 29 May. 09/2026 (11/06/2026) gives the New Hijri Year closure as Monday 15 Jun, with work resuming Tuesday 16 Jun, so 16 Jun was replaced by 15 Jun. 11/2026 (24/08/2026) gives the Prophet's Birthday closure as Friday 28 Aug, resuming Monday 31 Aug, so 25 Aug was replaced by 28 Aug. The later official circular decides."
+		"XDFM 2026: DFM's own per-holiday circulars were read on 2026-11-21 (raw PDFs from assets.dfm.ae; neither check had read them). 06/2026 (17/03/2026) confirms 19 and 20 Mar. 08/2026 (19/05/2026) confirms 26 to 29 May. 09/2026 (11/06/2026) gives the New Hijri Year closure as Monday 15 Jun, with work resuming Tuesday 16 Jun, so 16 Jun was replaced by 15 Jun. 11/2026 (24/08/2026) gives the Prophet's Birthday closure as Friday 28 Aug, resuming Monday 31 Aug, so 25 Aug was replaced by 28 Aug. The later official circular decides.",
+		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read."
 	]
 }

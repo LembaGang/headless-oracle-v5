@@ -316,6 +316,26 @@ interface LunchBreak {
 	endMinute: number;
 }
 
+// B-499: a date on which an overnight venue trades in windows its normal rule
+// cannot express (CME's holiday tables: a midday halt and a 17:00 reopen on
+// Thanksgiving, an early close the day after and on 24 Dec, no evening session
+// on 24 and 31 Dec). Times are local, [start, end), end 24:00 allowed. On such
+// a date the windows alone decide: OPEN inside one, CLOSED outside all. A date
+// with no entry answers by the normal rules, exactly as before B-499: there is
+// no general rule for the evening before a holiday, because CME's tables differ
+// by holiday (the evening before Thanksgiving 2026 opens at 17:00).
+// Each entry has its source in data/calendar-sources.json (special_sessions).
+interface SessionWindow {
+	startHour: number;
+	startMinute: number;
+	endHour: number;
+	endMinute: number;
+}
+interface SpecialSession {
+	date: string; // YYYY-MM-DD in local exchange timezone
+	windows: SessionWindow[]; // in time order, not overlapping
+}
+
 interface MarketConfig {
 	name: string;
 	timezone: string;
@@ -328,6 +348,7 @@ interface MarketConfig {
 	lunchBreak?: LunchBreak;
 	weekends?: string[]; // e.g. ['Fri', 'Sat'] for Middle Eastern exchanges; default ['Sat', 'Sun']
 	overnightSession?: boolean; // true for exchanges with sessions that span midnight (e.g. CME Globex 17:00–16:00 CT)
+	specialSessions?: SpecialSession[]; // B-499: per-date windows for an overnight venue
 	// B-490 (1): the venue trades every minute of every day. The schedule is
 	// OPEN at every instant and needs no holiday calendar, so the year-keyed
 	// fail-closed guard does not apply. Before this flag the 24/7 venues were
@@ -1260,6 +1281,14 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-12-24', // Christmas Eve (observed)
 			],
 		},
+		// B-499: CME's Globex holiday table, Interest Rates and Equities rows
+		// (https://www.cmegroup.com/trading-hours.html, read 2026-11-24).
+		specialSessions: [
+			{ date: '2026-11-26', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 0 }, { startHour: 17, startMinute: 0, endHour: 24, endMinute: 0 }] }, // Thanksgiving: halt 12:00, reopen 17:00
+			{ date: '2026-11-27', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 15 }] }, // close 12:15
+			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 15 }] }, // close 12:15, no evening session
+			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
+		],
 	},
 
 	// New York Mercantile Exchange (CME Group) — ISO 10383 MIC XNYM
@@ -1294,6 +1323,14 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-12-24', // Christmas Eve (observed)
 			],
 		},
+		// B-499: CME's Globex holiday table, Energy and Metals rows
+		// (https://www.cmegroup.com/trading-hours.html, read 2026-11-24).
+		specialSessions: [
+			{ date: '2026-11-26', windows: [{ startHour: 0, startMinute: 0, endHour: 13, endMinute: 30 }, { startHour: 17, startMinute: 0, endHour: 24, endMinute: 0 }] }, // Thanksgiving: halt 13:30, reopen 17:00
+			{ date: '2026-11-27', windows: [{ startHour: 0, startMinute: 0, endHour: 13, endMinute: 45 }] }, // close 13:45
+			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 45 }] }, // close 12:45, no evening session
+			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
+		],
 	},
 
 	// Cboe Options Exchange — ISO 10383 MIC XCBO
@@ -1838,13 +1875,28 @@ export function getScheduleDetail(mic: string, now: Date): ScheduleDetail {
 		return { status: 'UNKNOWN', source: 'SYSTEM', reason: 'NO_HOLIDAY_DATA_FOR_YEAR', phase: 'unknown', closure: 'calendar_unavailable' };
 	}
 
+	const timeMinutes = hour * 60 + minute;
+	const openMinutes = config.openHour * 60 + config.openMinute;
+
+	// B-499: a date with its own windows (an overnight venue's holiday table) is
+	// decided by them alone, before the holiday list and the overnight rules.
+	const special = config.specialSessions?.find((s) => s.date === dateStr);
+	if (special) {
+		const w = special.windows.map((x) => [x.startHour * 60 + x.startMinute, x.endHour * 60 + x.endMinute] as const);
+		if (w.some(([a, b]) => timeMinutes >= a && timeMinutes < b)) return { status: 'OPEN', source: 'SCHEDULE', phase: 'regular', closure: 'none' };
+		if (w.length === 0 || timeMinutes < w[0][0]) return { status: 'CLOSED', source: 'SCHEDULE', phase: 'pre_open', closure: 'outside_hours' };
+		const lastEnd = w[w.length - 1][1];
+		if (timeMinutes >= lastEnd) {
+			const normalClose = config.closeHour * 60 + config.closeMinute;
+			return { status: 'CLOSED', source: 'SCHEDULE', phase: 'post_close', closure: lastEnd === normalClose ? 'outside_hours' : 'early_close' };
+		}
+		return { status: 'CLOSED', source: 'SCHEDULE', phase: 'maintenance', closure: 'scheduled_break' };
+	}
+
 	// Full holiday
 	if (yearHolidays.includes(dateStr)) {
 		return { status: 'CLOSED', source: 'SCHEDULE', phase: 'non_trading_day', closure: 'holiday' };
 	}
-
-	const timeMinutes = hour * 60 + minute;
-	const openMinutes = config.openHour * 60 + config.openMinute;
 
 	// Half-day early close check
 	if (config.halfDays) {
