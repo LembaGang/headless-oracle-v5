@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import worker, {
 	edgeCaseCount, clearOverrideCache, clearApiKeyCache, getISOWeek, signPayload,
 	clearHaltArchiveSchemaCache, runHaltArchiveCapture, buildHaltArchiveDigest,
+	haltDigestFinalAt, haltDigestRefusal,
 	parseNasdaqHaltItems, ensureHaltArchiveSchema,
 	// x402 canonical requirements module (rail sprint T1, 2026-09-07)
 	x402Canonical, x402AtomicToUsdc, x402FacilitatorRequirements, x402PayloadVersion,
@@ -15918,12 +15919,12 @@ describe('Signed Halt Archive — daily digest with merkle_root', () => {
 	});
 
 	it('returns a signed digest with merkle_root over the day\'s events', async () => {
-		await seedSignedRow('2026-06-10', 1);
-		await seedSignedRow('2026-06-10', 2);
-		await seedSignedRow('2026-06-10', 3);
-		const digest = await buildHaltArchiveDigest('2026-06-10', env);
+		await seedSignedRow('2026-06-20', 1);
+		await seedSignedRow('2026-06-20', 2);
+		await seedSignedRow('2026-06-20', 3);
+		const digest = await buildHaltArchiveDigest('2026-06-20', env);
 		expect(digest).toBeTruthy();
-		expect(digest!.date).toBe('2026-06-10');
+		expect(digest!.date).toBe('2026-06-20');
 		expect(digest!.event_count).toBe(3);
 		expect(typeof digest!.merkle_root).toBe('string');
 		expect((digest!.merkle_root as string)).toMatch(/^[0-9a-f]{64}$/);
@@ -15932,19 +15933,19 @@ describe('Signed Halt Archive — daily digest with merkle_root', () => {
 	});
 
 	it('merkle_root is deterministic for the same input set', async () => {
-		await seedSignedRow('2026-06-09', 1);
-		await seedSignedRow('2026-06-09', 2);
-		const d1 = await buildHaltArchiveDigest('2026-06-09', env);
-		const d2 = await buildHaltArchiveDigest('2026-06-09', env);
+		await seedSignedRow('2026-06-19', 1);
+		await seedSignedRow('2026-06-19', 2);
+		const d1 = await buildHaltArchiveDigest('2026-06-19', env);
+		const d2 = await buildHaltArchiveDigest('2026-06-19', env);
 		expect(d1!.merkle_root).toBe(d2!.merkle_root);
 		expect(d1!.signature).toBe(d2!.signature);
 	});
 
 	it('chains to the previous day\'s merkle_root', async () => {
-		await seedSignedRow('2026-06-07', 1);
-		await seedSignedRow('2026-06-08', 1);
-		const d7 = await buildHaltArchiveDigest('2026-06-07', env);
-		const d8 = await buildHaltArchiveDigest('2026-06-08', env);
+		await seedSignedRow('2026-06-17', 1);
+		await seedSignedRow('2026-06-18', 1);
+		const d7 = await buildHaltArchiveDigest('2026-06-17', env);
+		const d8 = await buildHaltArchiveDigest('2026-06-18', env);
 		expect(d7!.previous_day_merkle_root).toBe('');
 		expect(d7!.chain_length).toBe(1);
 		expect(d8!.previous_day_merkle_root).toBe(d7!.merkle_root);
@@ -15952,9 +15953,69 @@ describe('Signed Halt Archive — daily digest with merkle_root', () => {
 	});
 
 	it('source_modes field reflects the modes present in the day', async () => {
-		await seedSignedRow('2026-06-06', 1);
-		const digest = await buildHaltArchiveDigest('2026-06-06', env);
+		await seedSignedRow('2026-06-16', 1);
+		const digest = await buildHaltArchiveDigest('2026-06-16', env);
 		expect(digest!.source_modes).toEqual(['LIVE']);
+	});
+
+	// B-522: when a digest may be built (src/index.ts haltDigestRefusal).
+	const digestRows = async (date: string) => (await env.HALT_ARCHIVE!.prepare('SELECT COUNT(*) AS n FROM halt_archive_digest WHERE date = ?').bind(date).first<{ n: number }>())!.n;
+
+	it('B-522: no digest is built before the first production digest date, by the builder or the route, and no row is written', async () => {
+		expect(haltDigestRefusal('2026-06-10', new Date())).toBe('BEFORE_FIRST_DIGEST');
+		expect(haltDigestRefusal('2026-06-11', new Date())).toBeNull();
+		await seedSignedRow('2026-06-10', 1);
+		expect(await buildHaltArchiveDigest('2026-06-10', env)).toBeNull();
+		const res = await fetchWorker('/v1/halts/digest/2026-06-10');
+		expect(res.status).toBe(404);
+		expect((await res.json() as Record<string, unknown>).error).toBe('BEFORE_FIRST_DIGEST');
+		expect(await fetchWorker('/v1/halts/digest/1999-01-01').then((r) => r.status)).toBe(404);
+		expect(await digestRows('2026-06-10')).toBe(0);
+		expect(await digestRows('1999-01-01')).toBe(0);
+		// Not a calendar date: refused by the route and the builder, nothing written.
+		for (const d of ['2026-06-31', '2026-09-31', '2026-11-00']) {
+			expect((await fetchWorker(`/v1/halts/digest/${d}`)).status).toBe(400);
+			expect(await buildHaltArchiveDigest(d, env)).toBeNull();
+			expect(await digestRows(d)).toBe(0);
+		}
+		// Control: the first date itself is built.
+		await seedSignedRow('2026-06-11', 1);
+		expect((await fetchWorker('/v1/halts/digest/2026-06-11')).status).toBe(200);
+		expect(await digestRows('2026-06-11')).toBe(1);
+	});
+
+	it('B-522: no digest for D is built before 09:00:00 UTC on D + 1, by the builder or the route; from that instant it is', async () => {
+		expect(haltDigestFinalAt('2026-09-01').toISOString()).toBe('2026-09-02T09:00:00.000Z');
+		expect(haltDigestFinalAt('2026-12-31').toISOString()).toBe('2027-01-01T09:00:00.000Z');
+		await seedSignedRow('2026-09-01', 1);
+		expect(await buildHaltArchiveDigest('2026-09-01', env, new Date('2026-09-02T08:59:59.999Z'))).toBeNull();
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-09-02T00:00:05Z'));
+			const early = await fetchWorker('/v1/halts/digest/2026-09-01');
+			expect(early.status).toBe(404);
+			expect((await early.json() as Record<string, unknown>).error).toBe('DIGEST_NOT_YET_FINAL');
+			expect(await digestRows('2026-09-01')).toBe(0);
+			vi.setSystemTime(new Date('2026-09-02T09:00:00.000Z'));
+			const final = await fetchWorker('/v1/halts/digest/2026-09-01');
+			expect(final.status).toBe(200);
+			expect(await digestRows('2026-09-01')).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('B-522: a digest row that exists is returned as it is, whatever the date', async () => {
+		await env.HALT_ARCHIVE!.prepare(
+			`INSERT INTO halt_archive_digest (date, event_count, merkle_root, previous_day_merkle_root, chain_length, source_modes, payload_json, signature, key_id, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		).bind('2026-06-01', 0, '0'.repeat(64), '', 1, '', '{}', 'c'.repeat(128), 'k', '2026-06-02T09:00:00.000Z').run();
+		const res = await fetchWorker('/v1/halts/digest/2026-06-01');
+		expect(res.status).toBe(200);
+		expect((await res.json() as Record<string, unknown>).signature).toBe('c'.repeat(128));
+		expect((await buildHaltArchiveDigest('2026-06-01', env))!.signature).toBe('c'.repeat(128));
+		// Control: the day before has no row and is refused.
+		expect((await fetchWorker('/v1/halts/digest/2026-05-31')).status).toBe(404);
 	});
 });
 
@@ -15990,7 +16051,7 @@ describe('GET /v1/halts/digest/{date} — free public digest', () => {
 	});
 
 	it('returns digest JSON for a past date that has events', async () => {
-		const past = '2026-06-05';
+		const past = '2026-06-15';
 		const id = `endpoint-test-${past}`;
 		const payload: Record<string, string> = {
 			body_sha256:  'b'.repeat(64),

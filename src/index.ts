@@ -7413,9 +7413,9 @@ export function haltDigestBody(digest: Record<string, unknown>): Record<string, 
 
 type HoMember<T> = { value: T; reason: null } | { value: null; reason: string };
 
-async function hoHaltDigestInput(env: Env, day: string): Promise<HoMember<Record<string, unknown>>> {
+async function hoHaltDigestInput(env: Env, day: string, now: Date): Promise<HoMember<Record<string, unknown>>> {
 	try {
-		const digest = await buildHaltArchiveDigest(day, env);
+		const digest = await buildHaltArchiveDigest(day, env, now);
 		if (!digest) return { value: null, reason: 'no halt digest exists for this date' };
 		const text = JSON.stringify(haltDigestBody(digest));
 		const bytes = new TextEncoder().encode(text);
@@ -7615,7 +7615,7 @@ export async function buildHoRecordObject(
 	registry: HoMember<Record<string, unknown>>, now: Date, hoKid: string | null,
 ): Promise<Record<string, unknown>> {
 	const generatedAt = now.toISOString();
-	const digest = await hoHaltDigestInput(env, day);
+	const digest = await hoHaltDigestInput(env, day, now);
 	const inputs: Record<string, unknown> = { halt_digest: digest.value };
 	if (digest.reason) inputs.halt_digest_unavailable_reason = digest.reason;
 	inputs.registry_index = registry.value;
@@ -7776,6 +7776,14 @@ export async function runHoRecordJob(env: Env, opts: { now?: Date; fetch?: HoFet
 			const p = await hoReadProofs(db, day);
 			let row: HoRecordRow;
 			const dayMs = { date: day, build: 0, store: 0, witness: 0, ots_submit: 0, proofs_write: 0 };
+			// B-522: a record is never built before its day's halt digest may be.
+			// The next run starts again from this day.
+			if (haltDigestRefusal(day, now) === 'DIGEST_NOT_YET_FINAL'
+				&& !(await db.prepare(`SELECT 1 FROM halt_archive_digest WHERE date = ?`).bind(day).first())) {
+				result.not_built_reason = `the halt digest for ${day} is not final until ${haltDigestFinalAt(day).toISOString()}`;
+				result.days_left_for_next_run = days.length - days.indexOf(day);
+				break;
+			}
 			try {
 				const sequence = (last?.sequence ?? 0) + 1;
 				const buildStartedMs = Date.now();
@@ -8647,12 +8655,32 @@ export async function runHaltArchiveCapture(
 	return { written, gaps, sources };
 }
 
+// B-522: when a halt digest may be built. A digest row that exists is always
+// returned as it is. Otherwise none is built for a date before the first date
+// the production archive holds a digest for, and none for date D before
+// 09:00:00 UTC on D + 1, the time of the 0 9 * * * job. Every caller (that job,
+// GET /v1/halts/digest/{date} and the daily record) goes through
+// buildHaltArchiveDigest, which applies this, so a refused date writes no row.
+const HALT_DIGEST_FIRST_DATE = '2026-06-11'; // not exported: the worker module exports functions only
+export function haltDigestFinalAt(date: string): Date {
+	const d = new Date(`${date}T09:00:00.000Z`);
+	d.setUTCDate(d.getUTCDate() + 1);
+	return d;
+}
+export function haltDigestRefusal(date: string, at: Date): 'NOT_A_DATE' | 'BEFORE_FIRST_DIGEST' | 'DIGEST_NOT_YET_FINAL' | null {
+	const day = new Date(`${date}T00:00:00.000Z`);
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) return 'NOT_A_DATE';
+	if (date < HALT_DIGEST_FIRST_DATE) return 'BEFORE_FIRST_DIGEST';
+	if (at.getTime() < haltDigestFinalAt(date).getTime()) return 'DIGEST_NOT_YET_FINAL';
+	return null;
+}
+
 // Build and persist the signed daily digest for a UTC date.
 // merkle_root is SHA-256 over the row signatures, ordered by (observed_at, id),
 // which gives a single anchor a consumer can verify any single event against by
 // walking the tree. The digest itself is Ed25519-signed and chained via
 // previous_day_merkle_root so the archive's history is tamper-evident.
-export async function buildHaltArchiveDigest(date: string, env: Env): Promise<Record<string, unknown> | null> {
+export async function buildHaltArchiveDigest(date: string, env: Env, at: Date = new Date()): Promise<Record<string, unknown> | null> {
 	if (!env.HALT_ARCHIVE) return null;
 	await ensureHaltArchiveSchema(env);
 
@@ -8675,6 +8703,8 @@ export async function buildHaltArchiveDigest(date: string, env: Env): Promise<Re
 			created_at:                existing.created_at,
 		};
 	}
+	// B-522: not built, nothing written, for a refused date.
+	if (haltDigestRefusal(date, at)) return null;
 
 	// Pull all rows for the date, ordered deterministically.
 	const startIso = `${date}T00:00:00.000Z`;
@@ -21579,6 +21609,9 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
 				return json({ error: 'BAD_DATE', message: 'Date must be YYYY-MM-DD UTC' }, 400);
 			}
+			if (haltDigestRefusal(date, new Date()) === 'NOT_A_DATE') {
+				return json({ error: 'BAD_DATE', message: 'Date must be a real YYYY-MM-DD UTC date' }, 400);
+			}
 			const today = new Date().toISOString().slice(0, 10);
 			if (date > today) {
 				return json({ error: 'FUTURE_DATE', message: 'Cannot anchor a future date' }, 400);
@@ -21598,8 +21631,20 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 						date,
 					}, 404);
 				}
-				const digest = await buildHaltArchiveDigest(date, env);
+				const at = new Date();
+				const digest = await buildHaltArchiveDigest(date, env, at);
 				if (!digest) {
+					const refusal = haltDigestRefusal(date, at);
+					if (refusal === 'BEFORE_FIRST_DIGEST') {
+						return json({ error: 'BEFORE_FIRST_DIGEST', message: `The archive has no digest before ${HALT_DIGEST_FIRST_DATE}`, date }, 404);
+					}
+					if (refusal === 'DIGEST_NOT_YET_FINAL') {
+						return json({
+							error:   'DIGEST_NOT_YET_FINAL',
+							message: 'Digest is published at 09:00 UTC the day after the date completes',
+							date,
+						}, 404);
+					}
 					return json({ error: 'NOT_FOUND', message: 'No digest for this date', date }, 404);
 				}
 				// haltDigestBody is shared with the daily record, which hashes these bytes.
@@ -22229,10 +22274,11 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			// Idempotent — INSERT OR IGNORE on the digest table means re-runs are
 			// no-ops, not tampering.
 			try {
-				const y = new Date();
+				const at = new Date(event.scheduledTime);
+				const y = new Date(at);
 				y.setUTCDate(y.getUTCDate() - 1);
 				const yDate = y.toISOString().slice(0, 10);
-				await buildHaltArchiveDigest(yDate, env);
+				await buildHaltArchiveDigest(yDate, env, at);
 			} catch (err: unknown) {
 				console.error(`HALT_ARCHIVE_DIGEST_ERROR: ${err instanceof Error ? err.message : String(err)}`);
 			}

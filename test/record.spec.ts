@@ -1,5 +1,5 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as ed from '@noble/ed25519';
 import worker, {
 	runHoRecordJob, hoJcs, witnessJcs, submitHoRecordCheckpoint, mcpCountKeys,
@@ -108,6 +108,10 @@ async function bodyHash(record: Record<string, unknown>): Promise<string> {
 }
 
 const AT = (iso: string) => new Date(iso);
+// B-522: tests that run the job on the real clock pin it after 09:00 UTC, since
+// before 09:00 the job waits for yesterday's halt digest.
+const pinClock = (iso: string) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(AT(iso)); };
+afterEach(() => { vi.useRealTimers(); });
 
 beforeEach(async () => {
 	clearHaltArchiveSchemaCache();
@@ -246,12 +250,25 @@ describe('H6 record: chain and backfill', () => {
 	});
 
 	it('a run never builds today or a later day', async () => {
-		const run = await runHoRecordJob(testEnv, { now: AT('2026-09-02T00:00:01Z'), fetch: fakeCalendars().fetchFn });
+		const run = await runHoRecordJob(testEnv, { now: AT('2026-09-02T09:00:00Z'), fetch: fakeCalendars().fetchFn });
 		expect(run.built.map((b) => b.date)).toEqual(['2026-09-01']);
 		const { results } = await env.HALT_ARCHIVE!.prepare('SELECT date FROM ho_records WHERE date >= ?').bind('2026-09-02').all();
 		expect(results).toEqual([]);
 		// Control: the same query sees a row that is there.
 		expect((await env.HALT_ARCHIVE!.prepare('SELECT date FROM ho_records WHERE date >= ?').bind('2026-09-01').all()).results).toHaveLength(1);
+	});
+
+	it('B-522: before 09:00 UTC a run builds no record for yesterday and says why; from 09:00 it builds it with its halt digest', async () => {
+		const early = await runHoRecordJob(testEnv, { now: AT('2026-09-02T08:59:59Z'), fetch: fakeCalendars().fetchFn });
+		expect(early.built).toEqual([]);
+		expect(early.not_built_reason).toBe('the halt digest for 2026-09-01 is not final until 2026-09-02T09:00:00.000Z');
+		expect(early.days_left_for_next_run).toBe(1);
+		expect((await env.HALT_ARCHIVE!.prepare('SELECT COUNT(*) AS n FROM ho_records').first<{ n: number }>())!.n).toBe(0);
+		expect((await env.HALT_ARCHIVE!.prepare('SELECT COUNT(*) AS n FROM halt_archive_digest WHERE date = ?').bind('2026-09-01').first<{ n: number }>())!.n).toBe(0);
+		const onTime = await runHoRecordJob(testEnv, { now: AT('2026-09-02T09:00:00Z'), fetch: fakeCalendars().fetchFn });
+		expect(onTime.built.map((b) => b.date)).toEqual(['2026-09-01']);
+		const { record } = await servedRecord('2026-09-01');
+		expect((record.inputs as Record<string, unknown>).halt_digest).not.toBeNull();
 	});
 });
 
@@ -527,6 +544,7 @@ describe('B-320 record: step_ms, wall time per step of a run', () => {
 	});
 
 	it('the 0 9 * * * cron logs HO_RECORD_RUN with step_ms', async () => {
+		pinClock('2026-09-02T09:30:00Z');
 		const logSpy = vi.spyOn(console, 'log');
 		try {
 			const ctx = createExecutionContext();
@@ -544,6 +562,7 @@ describe('B-320 record: step_ms, wall time per step of a run', () => {
 	});
 
 	it('POST /v5/admin/record/run returns step_ms, and its OpenAPI 200 schema names step_ms with the members a run returns', async () => {
+		pinClock('2026-09-02T09:30:00Z');
 		const MASTER = (env as unknown as { MASTER_API_KEY: string }).MASTER_API_KEY;
 		const res = await call('/v5/admin/record/run', { method: 'POST', headers: { 'X-Oracle-Key': MASTER } });
 		expect(res.status).toBe(200);
@@ -622,6 +641,7 @@ describe('H6 record: admin trigger', () => {
 	});
 
 	it('the master key builds yesterday only; a second call builds nothing and says so', async () => {
+		pinClock('2026-09-02T09:30:00Z');
 		expect(MASTER).toBeTruthy();
 		const first = await run(MASTER);
 		expect(first.status).toBe(200);
@@ -650,6 +670,7 @@ describe('H6 record: admin trigger', () => {
 
 describe('H6 record: the cron and the health check', () => {
 	it('the 0 9 * * * branch builds yesterday\'s record after the halt digest', async () => {
+		pinClock('2026-09-02T09:30:00Z');
 		const ctx = createExecutionContext();
 		await worker.scheduled({ cron: '0 9 * * *', scheduledTime: Date.now(), noRetry() {} } as unknown as ScheduledController, testEnv, ctx);
 		await waitOnExecutionContext(ctx);
@@ -657,6 +678,16 @@ describe('H6 record: the cron and the health check', () => {
 		const idx = await (await call('/record')).json() as Record<string, any>;
 		expect(idx.newest.date).toBe(y.toISOString().slice(0, 10));
 		expect(idx.records).toBe(1);
+	});
+
+	it('B-522: the 0 9 * * * branch builds yesterday\'s halt digest by its scheduled time, even if the handler starts a moment early', async () => {
+		pinClock('2026-09-02T08:59:59.990Z');
+		const ctx = createExecutionContext();
+		await worker.scheduled({ cron: '0 9 * * *', scheduledTime: Date.parse('2026-09-02T09:00:00.000Z'), noRetry() {} } as unknown as ScheduledController, testEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		expect((await env.HALT_ARCHIVE!.prepare('SELECT COUNT(*) AS n FROM halt_archive_digest WHERE date = ?').bind('2026-09-01').first<{ n: number }>())!.n).toBe(1);
+		const idx = await (await call('/record')).json() as Record<string, any>;
+		expect(idx.newest.date).toBe('2026-09-01');
 	});
 
 	it('recordProblems passes a fresh record and fails a stale, missing or failed one', () => {
