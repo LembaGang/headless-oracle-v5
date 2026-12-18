@@ -22,6 +22,8 @@ import worker, {
 	clearX402MintClaimSchemaCache,
 	// x402 mint payer binding (2026-10-08)
 	x402MintSigningMessage,
+	// keyless trial counts only served receipts (2026-12-18)
+	freeTrialDailyLimit,
 } from '../src';
 import { MINT_PAYER, newMintSigner, signMint, personalSign } from './mint-payer';
 import { CHIRINDO_NPM_VERSION } from '../src/chirindo-npm-version';
@@ -17833,6 +17835,112 @@ describe('x402 — canonical requirements object, v2 header beside v1 body', () 
 				expect(String(ts.resets_at)).toMatch(/T00:00:00\.000Z$/);
 			} finally {
 				await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			}
+		});
+
+		// 2026-12-18 (Optitransfer addendum §4): the trial is spent only by a signed
+		// receipt actually served. Before this, the gate wrote the counter before the
+		// route ran, so a typo'd MIC, an unknown /v5/status/* path or our own 500 each
+		// used one of the caller's three. Red case for each: revert _trialCommit to
+		// the old write-in-the-gate and X-Trial-Remaining reads '-1'/402 below.
+		it('a 400 UNKNOWN_MIC does not use a trial receipt', async () => {
+			const ip     = '203.0.113.140';
+			const ipHash = await sha256Hex(ip);
+			const today  = new Date().toISOString().slice(0, 10);
+			await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			try {
+				for (let i = 0; i < 3; i++) {
+					const bad = await fetchWorker('/v5/status?mic=XXXX', { headers: { 'CF-Connecting-IP': ip } });
+					expect(bad.status).toBe(400);
+					expect(((await bad.json()) as Record<string, unknown>).error).toBe('UNKNOWN_MIC');
+				}
+				const r = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+				expect(r.status).toBe(200);
+				expect(r.headers.get('X-Trial-Remaining')).toBe('2');
+			} finally {
+				await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			}
+		});
+
+		it('a 500 from a receipt that cannot be signed does not use a trial receipt', async () => {
+			// Tier 3: a private key noble refuses makes Tier 1 and Tier 2 signing both
+			// throw, so buildSignedReceipt returns the unsigned CRITICAL_FAILURE 500.
+			const ip      = '203.0.113.141';
+			const ipHash  = await sha256Hex(ip);
+			const today   = new Date().toISOString().slice(0, 10);
+			const realKey = env.ED25519_PRIVATE_KEY;
+			const errSpy  = vi.spyOn(console, 'error').mockImplementation(() => {});
+			await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			try {
+				(env as unknown as Record<string, string>).ED25519_PRIVATE_KEY = 'ab';
+				for (let i = 0; i < 3; i++) {
+					const r = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+					expect(r.status).toBe(500);
+					const b = await r.json() as Record<string, unknown>;
+					expect(b.status).toBe('UNKNOWN');
+				}
+				expect(await env.ORACLE_TELEMETRY.get(`trial_usage:${today}:${ipHash}`)).toBeNull();
+				(env as unknown as Record<string, string>).ED25519_PRIVATE_KEY = realKey as unknown as string;
+				const ok = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+				expect(ok.status).toBe(200);
+				expect(ok.headers.get('X-Trial-Remaining')).toBe('2');
+			} finally {
+				(env as unknown as Record<string, string>).ED25519_PRIVATE_KEY = realKey as unknown as string;
+				errSpy.mockRestore();
+				await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			}
+		});
+
+		it('a 404 on an unknown /v5/status/* path does not use a trial receipt', async () => {
+			const ip     = '203.0.113.142';
+			const ipHash = await sha256Hex(ip);
+			const today  = new Date().toISOString().slice(0, 10);
+			await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			try {
+				for (const p of ['/v5/status/nope', '/v5/status/XNYS', '/v5/status/realtimex']) {
+					const r = await fetchWorker(p, { headers: { 'CF-Connecting-IP': ip } });
+					expect(r.status).toBe(404);
+				}
+				const r = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+				expect(r.status).toBe(200);
+				expect(r.headers.get('X-Trial-Remaining')).toBe('2');
+			} finally {
+				await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			}
+		});
+
+		it('a keyless /v5/status/realtime 200 still uses a trial receipt', async () => {
+			// The other route that serves a signed receipt to a keyless trial caller.
+			const ip     = '203.0.113.143';
+			const ipHash = await sha256Hex(ip);
+			const today  = new Date().toISOString().slice(0, 10);
+			await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			try {
+				const rt = await fetchWorker('/v5/status/realtime?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+				expect(rt.status).toBe(200);
+				expect(await env.ORACLE_TELEMETRY.get(`trial_usage:${today}:${ipHash}`)).toBe('1');
+				const r = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': ip } });
+				expect(r.status).toBe(200);
+				expect(r.headers.get('X-Trial-Remaining')).toBe('1');
+			} finally {
+				await env.ORACLE_TELEMETRY.delete(`trial_usage:${today}:${ipHash}`);
+			}
+		});
+
+		it('/.well-known/x402 states the /v5/status trial, and only on /v5/status', async () => {
+			for (const p of ['/.well-known/x402', '/.well-known/x402.json']) {
+				const body = await (await fetchWorker(p)).json() as { resources: Record<string, unknown>[] };
+				const status = body.resources.filter((r) => r.path === '/v5/status');
+				expect(status.length).toBeGreaterThan(0);
+				for (const r of status) {
+					const ft = r.free_trial as Record<string, unknown>;
+					expect(ft.receipts_per_day).toBe(freeTrialDailyLimit());
+					expect(ft.resets).toBe('00:00 UTC');
+				}
+				for (const r of body.resources.filter((r) => r.path !== '/v5/status')) {
+					expect(r).not.toHaveProperty('free_trial');
+				}
+				expect(body.resources.some((r) => r.path === '/v5/status/x402')).toBe(true);
 			}
 		});
 	});

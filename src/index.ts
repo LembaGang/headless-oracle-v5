@@ -3594,6 +3594,8 @@ const BASE_RPC_URL          = 'https://mainnet.base.org';
 // Free tier: daily request cap before x402 micropayment is required.
 const FREE_TIER_DAILY_LIMIT    = 500;
 const FREE_TRIAL_DAILY_LIMIT   = 3;     // Keyless trial: 3 real signed receipts/day per IP before 402
+// Read-only accessor for tests: the worker module may export only functions.
+export function freeTrialDailyLimit(): number { return FREE_TRIAL_DAILY_LIMIT; }
 
 // ═══ x402 — the ONE canonical payment-requirements object ═════════════════════
 //
@@ -15556,6 +15558,11 @@ export default {
 		// Free trial tracking — set in the keyless /v5/status path when trial receipt is granted.
 		let _trialUsed = false;
 		let _trialRemaining = 0;
+		// The trial is spent only when a signed receipt is actually served. The gate
+		// decides whether the caller may have one and sets this; the route that serves
+		// the 200 calls it. A 400 (bad MIC), a 404 (unknown /v5/status/* path) or a 500
+		// (signing failed) never calls it, so the caller keeps that trial receipt.
+		let _trialCommit: (() => void) | null = null;
 
 		// Rate-limit context for the current request — updated during auth processing.
 		// Applied to responses via withRateLimitWarning or explicit extraHeaders.
@@ -16045,12 +16052,15 @@ export default {
 						const trialCount  = trialStored ? parseInt(trialStored, 10) : 0;
 
 						if (trialCount < FREE_TRIAL_DAILY_LIMIT) {
-							// Grant trial receipt — increment counter (non-blocking)
+							// Grant trial receipt. The counter is written by _trialCommit, called
+							// only by a route that serves a signed 200 (same read-then-write as before).
 							_trialUsed = true;
 							_trialRemaining = FREE_TRIAL_DAILY_LIMIT - trialCount - 1;
-							const putP = env.ORACLE_TELEMETRY.put(trialKvKey, String(trialCount + 1), { expirationTtl: 25 * 3600 }).catch(() => {});
-							if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(putP);
-							incrementKvCounter(`trial_usage_served:${trialDate}`, env, ctx);
+							_trialCommit = () => {
+								const putP = env.ORACLE_TELEMETRY.put(trialKvKey, String(trialCount + 1), { expirationTtl: 25 * 3600 }).catch(() => {});
+								if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(putP);
+								incrementKvCounter(`trial_usage_served:${trialDate}`, env, ctx);
+							};
 						} else {
 							// Trial exhausted — return 402 with machine-readable conversion paths
 							incrementKvCounter(`funnel_402:trial_exhausted:${trialDate}`, env, ctx);
@@ -16342,6 +16352,7 @@ export default {
 
 				// Also return the signed receipt for this MIC
 				const { receipt, status: receiptStatus } = await buildSignedReceipt(mic, env, now, expiresAt, 'live', schemaVersion);
+				if (receiptStatus === 200 && _trialCommit) _trialCommit();
 
 				return await withMigrationNotice(json({
 					mic,
@@ -16372,6 +16383,7 @@ export default {
 					incrementKvCounter(`funnel_demo:fallback:${now.toISOString().slice(0, 10)}`, env, ctx);
 				}
 				const { receipt, status } = await buildSignedReceipt(mic, env, now, expiresAt, mode, schemaVersion);
+				if (mode === 'live' && status === 200 && _trialCommit) _trialCommit();
 				// Audit: log receipt to Supabase for authenticated /v5/status calls (non-blocking)
 				if (mode === 'live' && typeof ctx?.waitUntil === 'function') {
 					const auditApiKey = request.headers.get('X-Oracle-Key') ?? '';
@@ -17325,11 +17337,23 @@ export default {
 				// When ORACLE_PAYMENT_ADDRESS is unset, return empty resources rather than
 				// resources with payTo:"" — consistent with how the 402 gate falls back to 401.
 				const payTo = env.ORACLE_PAYMENT_ADDRESS;
+				// GET /v5/status answers keyless callers from a daily trial before it asks
+				// for payment; the manifest says so, so an agent is not surprised by a 200
+				// with no payment or by the 402 that follows. Only the /v5/status entries
+				// carry it: /v5/status/x402 and /v5/batch have no trial.
+				const statusFreeTrial = {
+					receipts_per_day: FREE_TRIAL_DAILY_LIMIT,
+					per:              'caller IP',
+					resets:           '00:00 UTC',
+					after:            "402 with this entry's offer",
+					note:             'Only served receipts count. /v5/status/x402 has no trial.',
+				};
 				const paidResources = payTo ? [
 					{
 						path:        '/v5/status',
 						method:      'GET',
 						description: 'Signed market-state receipt for one exchange. Ed25519 signed, 60s TTL.',
+						free_trial:  statusFreeTrial,
 						input: {
 							type:       'object',
 							properties: { mic: { type: 'string', description: 'ISO 10383 MIC code', example: 'XNYS' } },
@@ -17407,6 +17431,7 @@ export default {
 					description: `Signed market-state receipt. Ed25519 signed, 60s TTL. $${X402_PRICE_USDC} USDC on Base mainnet via CDP facilitator.`,
 					network:     'mainnet',
 					facilitator: X402_FACILITATOR_URL,
+					free_trial:  statusFreeTrial,
 					accepts: [{
 						scheme:            'exact',
 						network:           'base',
