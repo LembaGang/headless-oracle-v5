@@ -1,4 +1,4 @@
-import { env, createExecutionContext, waitOnExecutionContext, createScheduledController } from 'cloudflare:test';
+import { env, createExecutionContext, waitOnExecutionContext, createScheduledController, runInDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import worker, {
 	edgeCaseCount, clearOverrideCache, clearApiKeyCache, getISOWeek, signPayload,
@@ -13155,10 +13155,13 @@ describe('Free trial receipts on /v5/status', () => {
 	});
 
 	it('third request from same IP → 200 with signed receipt + X-Trial-Remaining: 0', async () => {
-		const today = new Date().toISOString().slice(0, 10);
-		const ipHash = await sha256Hex(trialIp);
-		// Seed 2 prior uses
-		await env.ORACLE_TELEMETRY.put(`trial_usage:${today}:${ipHash}`, '2', { expirationTtl: 25 * 3600 });
+		// Two real prior uses. This test seeded KV with '2' until 2026-12-18; below
+		// the limit the TrialCounter Durable Object now decides, and it counts only
+		// receipts actually served, so a KV value under 3 no longer spends trials.
+		for (let i = 0; i < 2; i++) {
+			const prior = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': trialIp } });
+			expect(prior.status).toBe(200);
+		}
 
 		const res = await fetchWorker('/v5/status?mic=XNYS', {
 			headers: { 'CF-Connecting-IP': trialIp },
@@ -21339,5 +21342,187 @@ describe('H4a: response headers are ASCII', () => {
 		// in a -t filtered run it is whatever ran before this test.
 		expect(__headerAsciiChecked).toBeGreaterThan(0);
 		expect(__headerAsciiViolations).toEqual([]);
+	});
+});
+
+// ─── TrialCounter: the per-IP trial is exact under bursts (2026-12-18) ─────────
+// Live on 2026-12-18 one IP got six trial receipts against a limit of three:
+// back-to-back requests each read an old trial_usage value from KV. The
+// TrialCounter Durable Object now decides below the limit. TEST-NET-3 addresses
+// 203.0.113.150 and up; each test clears its KV key in finally (the DO's storage is
+// rolled back per test by the pool's isolated storage).
+describe('TrialCounter: the keyless trial is exact under bursts', () => {
+	const kvKey = async (ip: string) => `trial_usage:${new Date().toISOString().slice(0, 10)}:${await sha256Hex(ip)}`;
+	const ask = (ip: string, mic = 'XNYS', path = '/v5/status') =>
+		fetchWorker(`${path}?mic=${mic}`, { headers: { 'CF-Connecting-IP': ip } });
+
+	it('B1: six concurrent requests from one IP → exactly three 200s and three 402 TRIAL_EXHAUSTED', async () => {
+		const ip = '203.0.113.150';
+		try {
+			const res = await Promise.all(Array.from({ length: 6 }, () => ask(ip)));
+			const statuses = res.map((r) => r.status);
+			expect(statuses.filter((s) => s === 200)).toHaveLength(3);
+			expect(statuses.filter((s) => s === 402)).toHaveLength(3);
+			const remaining = res.filter((r) => r.status === 200).map((r) => r.headers.get('X-Trial-Remaining')).sort();
+			expect(remaining).toEqual(['0', '1', '2']);
+			for (const r of res.filter((x) => x.status === 402)) {
+				const body = await r.json() as Record<string, unknown>;
+				expect(body.error).toBe('TRIAL_EXHAUSTED');
+			}
+		} finally {
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('B2: six sequential requests → 200, 200, 200 with remaining 2, 1, 0, then 402', async () => {
+		const ip = '203.0.113.151';
+		try {
+			const seen: string[] = [];
+			for (let i = 0; i < 6; i++) {
+				const r = await ask(ip);
+				seen.push(`${r.status}:${r.headers.get('X-Trial-Remaining') ?? '-'}`);
+				await r.arrayBuffer();
+			}
+			expect(seen.slice(0, 3)).toEqual(['200:2', '200:1', '200:0']);
+			expect(seen.slice(3).map((x) => x.split(':')[0])).toEqual(['402', '402', '402']);
+		} finally {
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('B3: a 400, a 404 and a 500 each release their reservation; then three 200s, then 402', async () => {
+		const ip = '203.0.113.152';
+		const savedKey = env.ED25519_PRIVATE_KEY;
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const r400 = await ask(ip, 'XXXX');
+			expect(r400.status).toBe(400);
+			await r400.arrayBuffer();
+			const r404 = await fetchWorker('/v5/status/nope', { headers: { 'CF-Connecting-IP': ip } });
+			expect(r404.status).toBe(404);
+			await r404.arrayBuffer();
+			// An unusable signing key forces the Tier 3 500 (same trick as the
+			// served-only tests of 2026-12-18).
+			env.ED25519_PRIVATE_KEY = 'ab';
+			const r500 = await ask(ip);
+			expect(r500.status).toBe(500);
+			await r500.arrayBuffer();
+			env.ED25519_PRIVATE_KEY = savedKey;
+			const after: string[] = [];
+			for (let i = 0; i < 4; i++) {
+				const r = await ask(ip);
+				after.push(`${r.status}:${r.headers.get('X-Trial-Remaining') ?? '-'}`);
+				await r.arrayBuffer();
+			}
+			expect(after).toEqual(['200:2', '200:1', '200:0', '402:-']);
+		} finally {
+			env.ED25519_PRIVATE_KEY = savedKey;
+			errSpy.mockRestore();
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('B4: a KV value of 3 is still an immediate 402, before the counter is asked', async () => {
+		const ip = '203.0.113.153';
+		const savedNs = env.TRIAL_COUNTER;
+		let asked = 0;
+		try {
+			await env.ORACLE_TELEMETRY.put(await kvKey(ip), '3', { expirationTtl: 25 * 3600 });
+			(env as unknown as Record<string, unknown>).TRIAL_COUNTER = {
+				idFromName: (n: string) => { asked++; return savedNs.idFromName(n); },
+				get: (id: DurableObjectId) => savedNs.get(id),
+			};
+			const r = await ask(ip);
+			expect(r.status).toBe(402);
+			const body = await r.json() as Record<string, unknown>;
+			expect(body.error).toBe('TRIAL_EXHAUSTED');
+			expect(asked).toBe(0);
+		} finally {
+			(env as unknown as Record<string, unknown>).TRIAL_COUNTER = savedNs;
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('B5: when the counter cannot answer, the KV-only decision serves the trial and trial_do_error is bumped', async () => {
+		const ip = '203.0.113.154';
+		const today = new Date().toISOString().slice(0, 10);
+		const savedNs = env.TRIAL_COUNTER;
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await env.ORACLE_TELEMETRY.delete(`trial_do_error:${today}`);
+			(env as unknown as Record<string, unknown>).TRIAL_COUNTER = {
+				idFromName: () => { throw new Error('counter down (test)'); },
+				get: () => { throw new Error('counter down (test)'); },
+			};
+			const r = await ask(ip);
+			expect(r.status).toBe(200);
+			expect(r.headers.get('X-Trial-Remaining')).toBe('2');
+			await r.arrayBuffer();
+			expect(await env.ORACLE_TELEMETRY.get(`trial_do_error:${today}`)).toBe('1');
+			expect(await env.ORACLE_TELEMETRY.get(await kvKey(ip))).toBe('1');
+			expect(errSpy.mock.calls.some((c) => String(c[0]).startsWith('TRIAL_COUNTER_UNAVAILABLE'))).toBe(true);
+			// And with the counter down, a KV value of 3 still answers 402.
+			await env.ORACLE_TELEMETRY.put(await kvKey(ip), '3', { expirationTtl: 25 * 3600 });
+			const r2 = await ask(ip);
+			expect(r2.status).toBe(402);
+			await r2.arrayBuffer();
+		} finally {
+			(env as unknown as Record<string, unknown>).TRIAL_COUNTER = savedNs;
+			errSpy.mockRestore();
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+			await env.ORACLE_TELEMETRY.delete(`trial_do_error:${today}`);
+		}
+	});
+
+	it('a served receipt is written to trial_usage with the counter\'s served count', async () => {
+		const ip = '203.0.113.155';
+		try {
+			for (let i = 0; i < 2; i++) await (await ask(ip)).arrayBuffer();
+			expect(await env.ORACLE_TELEMETRY.get(await kvKey(ip))).toBe('2');
+		} finally {
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('the counter: reserve, commit and release keep served + held within the limit', async () => {
+		const stub = env.TRIAL_COUNTER.get(env.TRIAL_COUNTER.idFromName('test:counter-unit'));
+		const call = async (path: string) => (await stub.fetch(`https://trial-counter${path}`, { method: 'POST' })).json() as Promise<Record<string, unknown>>;
+		expect(await call('/reserve?limit=2')).toEqual({ granted: true, remaining: 1 });
+		expect(await call('/reserve?limit=2')).toEqual({ granted: true, remaining: 0 });
+		expect(await call('/reserve?limit=2')).toEqual({ granted: false });
+		expect(await call('/release')).toEqual({ released: true });
+		expect(await call('/commit')).toEqual({ served: 1 });
+		expect(await call('/reserve?limit=2')).toEqual({ granted: true, remaining: 0 });
+		expect(await call('/release')).toEqual({ released: true });
+		expect(await call('/release')).toEqual({ released: false });
+		await runInDurableObject(stub, async (_inst, state) => {
+			expect(state.storage.kv.get('held')).toBe(0);
+			expect(state.storage.kv.get('served')).toBe(1);
+			expect(typeof state.storage.kv.get('alarm_at')).toBe('number');
+		});
+		const bad = await stub.fetch('https://trial-counter/reserve?limit=x', { method: 'POST' });
+		expect(bad.status).toBe(400);
+		await bad.arrayBuffer();
+	});
+
+	it('the counter alarm deletes storage once due, and reschedules itself when early', async () => {
+		const stub = env.TRIAL_COUNTER.get(env.TRIAL_COUNTER.idFromName('test:counter-alarm'));
+		await runInDurableObject(stub, async (_inst, state) => {
+			state.storage.kv.put('served', 2);
+			state.storage.kv.put('alarm_at', Date.now() + 3600_000);
+			await state.storage.setAlarm(Date.now() + 3600_000);
+		});
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		await runInDurableObject(stub, async (_inst, state) => {
+			// Early: nothing deleted, alarm set again.
+			expect(state.storage.kv.get('served')).toBe(2);
+			expect(await state.storage.getAlarm()).not.toBeNull();
+			state.storage.kv.put('alarm_at', Date.now() - 1);
+		});
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		await runInDurableObject(stub, async (_inst, state) => {
+			expect(state.storage.kv.get('served')).toBeUndefined();
+			expect(state.storage.kv.get('alarm_at')).toBeUndefined();
+		});
 	});
 });

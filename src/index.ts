@@ -230,6 +230,8 @@ export interface Env {
 	BETA_KEY_SUNSET_DATE?:       string;  // Human-readable date string, e.g. "March 31, 2026"
 	STREAM_COORDINATOR:          DurableObjectNamespace;  // SSE stream coordinator — one DO per MIC
 	WEBHOOK_DISPATCHER:          DurableObjectNamespace;  // Webhook delivery DO — alarm-based state-change fan-out
+	TRIAL_COUNTER:               DurableObjectNamespace;  // Keyless trial counter — one DO per UTC day and caller-IP hash
+	TRIAL_COUNTER_NO_ALARM?:     string;  // '1' only in vitest.config.mts: TrialCounter schedules no cleanup alarm
 	// ── Signed Halt Archive ──────────────────────────────────────────────────
 	// D1 holds append-only signed halt events from NYSE / Nasdaq feeds and HO's
 	// own 28-MIC session-state transitions. R2 holds the raw source bytes,
@@ -5565,6 +5567,23 @@ function incrementCreditsUsage(keyHash: string, env: Env, ctx: ExecutionContext,
 
 // Increment a named KV counter non-blockingly (acquisition telemetry).
 // key: full KV key string; ttlSeconds: expiration (default 25h to survive midnight with margin).
+// One call to a TrialCounter instance. Throws on a non-2xx answer or after
+// TRIAL_COUNTER_TIMEOUT_MS; the gate treats either as "the counter is unavailable".
+const TRIAL_COUNTER_TIMEOUT_MS = 2000;
+async function trialCounterCall(stub: DurableObjectStub, path: string): Promise<Record<string, unknown>> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error('TRIAL_COUNTER_TIMEOUT')), TRIAL_COUNTER_TIMEOUT_MS);
+	});
+	try {
+		const res = await Promise.race([stub.fetch(`https://trial-counter${path}`, { method: 'POST' }), timeout]);
+		if (!res.ok) throw new Error(`TRIAL_COUNTER_HTTP_${res.status}`);
+		return await res.json() as Record<string, unknown>;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function incrementKvCounter(key: string, env: Env, ctx: ExecutionContext, ttlSeconds = 25 * 3600): void {
 	if (typeof ctx?.waitUntil !== 'function') return;
 	ctx.waitUntil(
@@ -15563,6 +15582,10 @@ export default {
 		// the 200 calls it. A 400 (bad MIC), a 404 (unknown /v5/status/* path) or a 500
 		// (signing failed) never calls it, so the caller keeps that trial receipt.
 		let _trialCommit: (() => void) | null = null;
+		// Set when TrialCounter granted this request a reservation; cleared by
+		// _trialCommit. If still set when the handler's try block ends (any return,
+		// any thrown error), the finally below releases the reservation.
+		let _trialRelease: (() => Promise<void>) | null = null;
 
 		// Rate-limit context for the current request — updated during auth processing.
 		// Applied to responses via withRateLimitWarning or explicit extraHeaders.
@@ -16051,16 +16074,52 @@ export default {
 						const trialStored = await env.ORACLE_TELEMETRY.get(trialKvKey).catch(() => null);
 						const trialCount  = trialStored ? parseInt(trialStored, 10) : 0;
 
+						// KV is only the exhausted check (it lags; see TrialCounter). Below the
+						// limit, TrialCounter alone decides. If it cannot answer, this request
+						// falls back to the KV-only decision (fails open, free trial only) and
+						// trial_do_error:{date} is bumped.
+						let trialGranted = false;
 						if (trialCount < FREE_TRIAL_DAILY_LIMIT) {
-							// Grant trial receipt. The counter is written by _trialCommit, called
-							// only by a route that serves a signed 200 (same read-then-write as before).
-							_trialUsed = true;
-							_trialRemaining = FREE_TRIAL_DAILY_LIMIT - trialCount - 1;
-							_trialCommit = () => {
-								const putP = env.ORACLE_TELEMETRY.put(trialKvKey, String(trialCount + 1), { expirationTtl: 25 * 3600 }).catch(() => {});
+							const putServed = (served: number): void => {
+								const putP = env.ORACLE_TELEMETRY.put(trialKvKey, String(served), { expirationTtl: 25 * 3600 }).catch(() => {});
 								if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(putP);
 								incrementKvCounter(`trial_usage_served:${trialDate}`, env, ctx);
 							};
+							let trialStub: DurableObjectStub | null = null;
+							let decision: Record<string, unknown> | null = null;
+							try {
+								trialStub = env.TRIAL_COUNTER.get(env.TRIAL_COUNTER.idFromName(`${trialDate}:${trialIpHash}`));
+								decision = await trialCounterCall(trialStub, `/reserve?limit=${FREE_TRIAL_DAILY_LIMIT}`);
+							} catch (err: unknown) {
+								console.error(`TRIAL_COUNTER_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`);
+								incrementKvCounter(`trial_do_error:${trialDate}`, env, ctx);
+								decision = null;
+							}
+							if (decision === null) {
+								// Fallback: the decision as it was before TrialCounter.
+								trialGranted = true;
+								_trialRemaining = FREE_TRIAL_DAILY_LIMIT - trialCount - 1;
+								_trialCommit = () => putServed(trialCount + 1);
+							} else if (decision.granted === true && trialStub) {
+								const stub = trialStub;
+								trialGranted = true;
+								_trialRemaining = Number(decision.remaining);
+								_trialRelease = () => trialCounterCall(stub, '/release').then(() => {}, (err: unknown) => {
+									console.error(`TRIAL_COUNTER_RELEASE_FAILED: ${err instanceof Error ? err.message : String(err)}`);
+								});
+								// Called only by a route that serves a signed 200.
+								_trialCommit = () => {
+									_trialRelease = null;
+									const p = trialCounterCall(stub, '/commit')
+										.then((r) => Number(r.served), () => trialCount + 1)
+										.then((served) => putServed(Number.isFinite(served) ? served : trialCount + 1));
+									if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(p);
+								};
+							}
+						}
+
+						if (trialGranted) {
+							_trialUsed = true;
 						} else {
 							// Trial exhausted — return 402 with machine-readable conversion paths
 							incrementKvCounter(`funnel_402:trial_exhausted:${trialDate}`, env, ctx);
@@ -22245,6 +22304,16 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 				status:  'UNKNOWN',
 				source:  'SYSTEM',
 			}, 500, { 'Cache-Control': 'no-store' });
+		} finally {
+			// Every path out of the try block passes here, the catch's 500 included.
+			// A trial reservation that was not committed (no signed 200 was served)
+			// goes back, so a 400, 404 or 500 never uses one of the caller's trials.
+			if (_trialRelease) {
+				const release = _trialRelease;
+				_trialRelease = null;
+				if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(release());
+				else void release();
+			}
 		}
 	},
 
@@ -22658,6 +22727,77 @@ export class WebhookDispatcher {
 // shared alarm-based poll and fan out to all connected streams.
 //
 // Export required by Cloudflare Workers module workers for DO class registration.
+// ── TrialCounter: the exact keyless-trial count for one caller IP on one UTC day ──
+// One instance per idFromName(`${date}:${ipHash}`). KV (ORACLE_TELEMETRY) is
+// eventually consistent, so on 2026-12-18 back-to-back requests from one IP each
+// read an old trial_usage value and six trial receipts were served against a limit
+// of three. A Durable Object handles one request at a time, and the synchronous
+// storage API of a SQLite-backed object lets the check and the write in reserve()
+// run with no await between them, so no two requests can both see room for the
+// last receipt.
+//
+// served: trial receipts actually served (commit). held: requests that have a
+// reservation and have not yet been served or released. A reservation is released
+// when its request ends without a signed 200 (400, 404, 500, thrown error), so a
+// failed request never uses a trial. Storage is deleted 25 hours after the first
+// write. Routes: POST /reserve?limit=N, POST /commit, POST /release; JSON answers.
+export class TrialCounter {
+	constructor(
+		private readonly state: DurableObjectState,
+		private readonly env: Env,
+	) {}
+
+	async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		const kv  = this.state.storage.kv;
+		const served = kv.get<number>('served') ?? 0;
+		const held   = kv.get<number>('held') ?? 0;
+		let body: Record<string, unknown>;
+		if (url.pathname === '/reserve') {
+			const limit = Number(url.searchParams.get('limit'));
+			if (!Number.isInteger(limit) || limit < 0) return Response.json({ error: 'BAD_LIMIT' }, { status: 400 });
+			if (served + held < limit) {
+				kv.put('held', held + 1);
+				body = { granted: true, remaining: limit - served - held - 1 };
+			} else {
+				body = { granted: false };
+			}
+		} else if (url.pathname === '/commit') {
+			kv.put('held', Math.max(0, held - 1));
+			kv.put('served', served + 1);
+			body = { served: served + 1 };
+		} else if (url.pathname === '/release') {
+			kv.put('held', Math.max(0, held - 1));
+			body = { released: held > 0 };
+		} else {
+			return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
+		}
+		// The decision above is already written; the alarm only cleans up.
+		// TRIAL_COUNTER_NO_ALARM is set only by vitest.config.mts: the suite fakes
+		// the clock, an alarm set from a faked past time fires at once in the real
+		// runtime, and on Windows the running alarm keeps the object's SQLite file
+		// open while the test runner resets storage (EBUSY). Production never sets it.
+		if (kv.get('alarm_at') === undefined) {
+			const at = Date.now() + 25 * 3600 * 1000;
+			kv.put('alarm_at', at);
+			if (this.env.TRIAL_COUNTER_NO_ALARM !== '1') await this.state.storage.setAlarm(at);
+		}
+		return Response.json(body);
+	}
+
+	async alarm(): Promise<void> {
+		// Delete only once the stored time has been reached by this object's own
+		// clock. A test that sets the clock to a past date schedules an alarm that
+		// the runtime fires at once; this keeps that alarm from deleting a live count.
+		const at = this.state.storage.kv.get<number>('alarm_at');
+		if (at !== undefined && Date.now() < at - 60_000) {
+			await this.state.storage.setAlarm(at);
+			return;
+		}
+		await this.state.storage.deleteAll();
+	}
+}
+
 export class StreamCoordinator {
 	// B-490 (4), rev 3: the polling loop of the last stream this instance
 	// started, so a caller (the tests) can await its end after the client

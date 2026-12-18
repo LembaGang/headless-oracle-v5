@@ -19,6 +19,12 @@ export default defineWorkersConfig({
 				// (2026-10-07). A 503 is what a down dependency looks like, and every
 				// code path the suite exercises must already fail closed on that.
 				miniflare: {
+					// TrialCounter (src/index.ts) schedules no cleanup alarm under test:
+					// with a faked past clock the alarm fires at once in the real
+					// runtime and, on Windows, holds the object's SQLite file open while
+					// isolated storage is reset (EBUSY, 2026-12-18). Its alarm handler is
+					// tested directly instead.
+					bindings: { TRIAL_COUNTER_NO_ALARM: '1' },
 					outboundService: (request: Request) => {
 						if (process.env.HO_TEST_LOG_OUTBOUND) console.error(`[test-outbound-blocked] ${request.method} ${new URL(request.url).host}`);
 						return new Response('blocked: the unit suite has no network (vitest.config.mts)', { status: 503 });
