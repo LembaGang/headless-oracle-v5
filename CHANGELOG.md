@@ -6,6 +6,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed (2026-12-18, deployed `5837f5b6`)
+- Keyless trial on `GET /v5/status` and `/v5/status/realtime` counts only signed receipts actually served; a 400, a 404 under `/v5/status/*` or a 500 no longer uses one of the day's trial receipts.
+
+### Added (2026-12-18)
+- `/.well-known/x402`: the `/v5/status` entry carries `free_trial` (receipts per day, per caller IP, reset 00:00 UTC, then 402).
+
 ### Added
 - Documentation reorganization: architecture/, api/, operations/, legal/, business/ structure
 - Legal documents: Terms of Service, Privacy Policy, Acceptable Use, IP Ownership, Data Processing Addendum
