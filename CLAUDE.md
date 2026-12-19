@@ -41,7 +41,7 @@ Still requires explicit confirmation in the message:
 - **Billing**: Paddle (subscriptions + credit packs), keys stored in Supabase + KV cache
 - **Conversion**: `/v5/keys/instant` instant key provisioning, enhanced 402/429 with `agent_upgrade_paths`, funnel telemetry
 - **Email**: Resend for key delivery
-- **Durable Objects**: `StreamCoordinator` (SSE), `WebhookDispatcher` (state-change fan-out)
+- **Durable Objects**: `StreamCoordinator` (SSE), `WebhookDispatcher` (state-change fan-out), `TrialCounter` (exact keyless trial, SQLite-backed, migration v3)
 - **OpenAPI**: 78 paths in `/openapi.json` (11 semantic tags, 2 server URLs, MIT license)
 - **SDKs**: `packages/sdk-typescript/` (@headlessoracle/sdk), `packages/sdk-python/` (headless-oracle-sdk) — not yet published
 - **Published packages**: `headless-oracle-mcp` (npm), `headless-oracle` (PyPI), framework SDKs (LangChain, CrewAI, Strands)
@@ -84,6 +84,27 @@ Still requires explicit confirmation in the message:
 Every version, count and transaction below cites the run that produced it. Nothing
 here is carried forward from an earlier stamp unverified.
 
+- **2026-12-19: the keyless trial is exact under bursts** (`756f56f`, pushed `996c273..756f56f`).
+  Live **`a5c555aa-3077-481f-99fb-cd5958fdb2e5`** (deploy exit 0, all routes listed; the v3
+  `new_sqlite_classes = ["TrialCounter"]` migration accepted beside the KV-backed v1/v2
+  classes); smoke 11/11; suite **2423 → 2431**. The KV `trial_usage` read stays only as an
+  exhausted check (>= 3 → the unchanged 402); otherwise a `TrialCounter` DO
+  (`idFromName("{date}:{ipHash}")`, `served`/`held`, alarm deletes storage 25h after first
+  write) reserves the trial before signing. `_trialCommit` (served 200 only) commits and
+  writes KV; every other path releases in the fetch handler's `finally` via `waitUntil`.
+  **Fails open for the free trial only**: a DO throw, non-2xx or 2s timeout falls back to the
+  KV-only decision and bumps `trial_do_error:{date}`. 402 bodies/headers, x402, key paths,
+  X-Original-IP, signing and the receipt format unchanged. Live, unpaid, `X-Original-IP` on
+  TEST-NET addresses (the known unauthenticated-header gap, used on purpose): 192.0.2.231
+  six back-to-back → 200,200,200 (remaining 2,1,0), then 402×3 with v2 `Payment-Required`
+  (amount 1000, eip155:8453); 192.0.2.232 six concurrent → exactly three 200s (2,1,0) and
+  three 402s; 192.0.2.233 `mic=XXXX` 400, then 200×3 (2,1,0), then 402.
+  `trial_do_error:2026-12-19` absent (404) after the checks. Keyless trial 200 TTFB from
+  this laptop 0.34–0.53s (first request per new IP 1.0–1.15s) vs `/v5/demo` 0.16–0.35s;
+  not an isolated DO measurement. **Closes** the 2026-12-18 six-receipt open item below.
+  **Still open**: a hold whose commit/release never lands (isolate killed, 2s timeout after
+  the DO recorded it) costs that IP one trial until the next UTC day; nothing records DO
+  latency or failed commits.
 - **2026-12-18: the keyless trial counts only served receipts** (`ece332a`). Live
   **`5837f5b6-6aee-4213-af8e-0e54b15befaf`** (deploy exit 0, all routes listed; replaced
   `08f7d30a-e432-4337-86ef-48c8916d8c7c` of 2026-12-12, read with `deployments list`);
@@ -95,7 +116,7 @@ here is carried forward from an earlier stamp unverified.
   `/.well-known/x402` `/v5/status` entries carry `free_trial` (from
   `FREE_TRIAL_DAILY_LIMIT`). Live, one IP, unpaid: `mic=XXXX` 400, then XNYS 200
   `X-Trial-Remaining: 2`; the 402 carried a v2 `Payment-Required` (amount 1000,
-  eip155:8453, resource the /v5/status URL). **Open**: the same run served six trial
+  eip155:8453, resource the /v5/status URL). **Open (closed 2026-12-19 by `a5c555aa`, entry above)**: the same run served six trial
   receipts before the 402 (remaining read 2,1,1,1,1,0): back-to-back requests read a
   stale `trial_usage` value from KV, so the 3/day limit is not enforced under bursts.
   Same read-then-write as before; whether this deploy widened it is not measured.
@@ -125,22 +146,9 @@ here is carried forward from an earlier stamp unverified.
   reads an API key as Bearer or `X-Oracle-Key`; an HO-issued credential that is not
   accepted → JSON-RPC error; foreign Bearer values stay anonymous
   (`HO_ISSUED_CREDENTIAL_SHAPES`).
-- **2026-10-07 (later): credits and x402 audit fixes.** Live **`a32322b5-41f5-43a4-93f4-d6aa4e8ef4e1`**
-  (20:04Z, from `f258e67`; B-115 exit 1, routes unchanged; smoke 11/11). Suite 1671 → 1693.
-  Credits grant sized from the on-chain amount; non-free plans 409 `CREDITS_NOT_APPLICABLE`;
-  balance/usage reads spend no credit; MCP pack tokens debited per call. **Signing
-  exception (founder-approved)**: the eight commits were re-signed with `--no-verify`
-  (signatures only, trees identical, `git diff` empty); the gate had passed on each tree
-  and CI Tests/CI passed on `f258e67`. **Since then**: the unit suite cannot reach the
-  network (`vitest.config.mts` `outboundService` → 503; it had been sending real Resend
-  calls), and `scripts/land.ps1` re-signs, gates once, pushes, deploys.
-- **2026-10-07: served text stops promising email and a fifth MCP tool.** Live
-  **`2e68085f-a934-4869-9731-efc85b20f59b`** (08:34Z, from `c19824b`; B-115 exit 1,
-  routes unchanged). Suite **1667 → 1671**. `/v5/pricing` sandbox ("returned in the
-  response") and free ("email currently unreliable; `/v5/keys/instant`") descriptions,
-  `/auth.md` §2, `buildUpgradePaths` `email_key`, and `/v5/errors/ACCOUNT_NOT_FOUND`
-  (now `/v5/claim`, else write to mike@). The H3a pricing pin proves only those two
-  descriptions moved. `verify_receipt` row below is closed.
+- **2026-10-07 (credits/x402 audit fixes; served text stops promising email)**: moved verbatim to
+  `docs/history/claude-md-moved-2026-12-19.md` (memory-size gate). Rules that stand: the unit
+  suite cannot reach the network (`outboundService` → 503); `scripts/land.ps1` re-signs, gates once, pushes, deploys.
 - **2026-10-05: H4a, the agent front door.** Live **`7b3bbfe5-93a9-4466-a0a6-e2cf0d466dd0`** (10:21:06Z, from `f2078ca`; B-115 exit 1 after the upload, routes unchanged). Suite
   **1635 → 1667**. From the Lead's 7-day traffic analysis.
   - **`/.well-known/agent-card.json`** is still 404 and still no card; the body is
@@ -203,7 +211,7 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2423 main suite as of 2026-12-18 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2431 main suite as of 2026-12-19 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.

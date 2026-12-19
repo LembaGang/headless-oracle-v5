@@ -6,6 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed (2026-12-19, deployed `a5c555aa`)
+- Keyless trial on `GET /v5/status` holds to 3 signed receipts per IP per day under bursts: a `TrialCounter` Durable Object reserves each trial before signing (released on a 400, 404, 500 or thrown error, committed on a served 200). Previously back-to-back or concurrent requests could read a stale KV count and be served more than 3.
+
 ### Fixed (2026-12-18, deployed `5837f5b6`)
 - Keyless trial on `GET /v5/status` and `/v5/status/realtime` counts only signed receipts actually served; a 400, a 404 under `/v5/status/*` or a 500 no longer uses one of the day's trial receipts.
 
