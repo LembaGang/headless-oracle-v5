@@ -10,7 +10,7 @@
 # inside the .pub file: ssh-keygen -Y verify matches on the principal it is
 # given (-I), and verify-history.sh passes `git show -s --format=%ce`.
 #
-# There are two lines and ONE key. All 209 SSH-signed commits in this history
+# The founder's key has two lines and ONE key. All 209 SSH-signed commits in this history
 # carry the same key (SHA256:KFZr0BiXIrvl/hsri0vzciGsj+suWiBqHYBwdnnyJXg); 134
 # of them were committed under `info@bytecraftresults.com` and 75 under the
 # GitHub noreply address. Listing only one principal made the other 134 report
@@ -18,3 +18,17 @@
 # like tampering and is not. Two principals, one key, is the honest statement.
 info@bytecraftresults.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfm1qaoZGZpKEfKo4s8lACoWGZbYTX9frChVs3W9c94
 127877551+LembaGang@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfm1qaoZGZpKEfKo4s8lACoWGZbYTX9frChVs3W9c94
+#
+# A third line, added 20 Dec 2026 on the founder's word ("allow cloud"): the key
+# Claude Code's cloud sessions sign with
+# (SHA256:32dP45eSMmVSt/G/CGvcxl/P+MO3Nwj9xeTh/GSA2wc), under the one committer
+# address those sessions use, noreply@anthropic.com. It verifies only commits
+# committed under that address, so it cannot stand in for the founder's
+# commits. Cloud sessions push only to claude/ working branches; their commits
+# reach main by a fast-forward after the pull request's checks pass, so main
+# never gains a merge commit this script cannot check. The same key signed
+# cloud commits in LembaGang/chirindo on 11 Dec and 20 Dec 2026, so it is the
+# account's standing cloud key, not one session's. Ruling 3A (SIGNING_KEYS_REVIEWED
+# plus AUTHORITY_FLOOR) stays off: it also accepts GitHub's web-flow merges and
+# is meant for after main is protected.
+noreply@anthropic.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKy87HxSEheG8vEPhSs9u2KZCtVErAQfpmprtUJCZ2w7
