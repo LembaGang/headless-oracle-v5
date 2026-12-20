@@ -1,0 +1,43 @@
+name: Deploy token expiry check
+
+# Queue row L-13. The cloud deploy (deploy.yml) runs on the Cloudflare token stored
+# as the secret CLOUDFLARE_API_TOKEN, pinned by the variable
+# CLOUDFLARE_DEPLOY_TOKEN_ID. Once a week this checks, with the same verify call the
+# deploy guard makes, that the token is active, is the pinned id, and is more than
+# 21 days from expiry. Anything else fails the run, and GitHub emails the owner:
+# expiry within 21 days, already passed, unknown, a different token, or a token
+# Cloudflare will not verify.
+#
+# It deploys nothing, writes nothing and prints only the token id, status and
+# dates (scripts/deploy-token-expiry.mjs). Logic and tests:
+# scripts/deploy-token-expiry-core.mjs, test/l13_deploy_token_expiry.spec.ts.
+
+on:
+  schedule:
+    - cron: '13 7 * * 1' # Mondays 07:13 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  expiry:
+    runs-on: ubuntu-latest
+    name: Deploy token active, pinned, not expiring within 21 days
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # No npm install: the script uses only Node built-ins and fetch.
+      - name: Check the deploy token's expiry
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TOKEN_ID_PIN: ${{ vars.CLOUDFLARE_DEPLOY_TOKEN_ID }}
+        run: node scripts/deploy-token-expiry.mjs
