@@ -211,7 +211,7 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2431 main suite as of 2026-12-19 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2435 main suite as of 2026-12-20 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.

@@ -4,13 +4,13 @@ import * as ed from '@noble/ed25519';
 import worker, {
 	runHoRecordJob, hoJcs, witnessJcs, submitHoRecordCheckpoint, mcpCountKeys,
 	clearHaltArchiveSchemaCache, clearWitnessSchemaCache, ensureHoRecordSchema, buildHoRecordObject,
-	hoRecordGenesisHash, hoRecordEntry,
+	hoRecordGenesisHash, hoRecordEntry, haltDigestFinalAt,
 } from '../src';
 import {
 	parseDetachedFile, detachedFile, pendingAttestations, serializeTimestamp, submitDigest, bitcoinHeights,
 	type OtsNode,
 } from '../src/ots';
-import { recordProblems } from '../scripts/record-check.mjs';
+import { recordProblems, RECORD_CHECK_FROM_UTC_HOUR } from '../scripts/record-check.mjs';
 
 // H6: HO's daily record, ho-record/v1 (CC_HANDOFF_2026-10-08_hov5-H6 rev 1).
 // Every test carries a control that shows the assertion could fail.
@@ -697,9 +697,11 @@ describe('H6 record: the cron and the health check', () => {
 		expect(recordProblems({ ...good, newest: { date: '2026-10-09' } }, now)).toEqual(['newest record is 2026-10-09, expected 2026-10-10']);
 		expect(recordProblems({ ...good, newest: null }, now)).toEqual(['newest record is none, expected 2026-10-10']);
 		expect(recordProblems({ ...good, failed_steps: [{ date: '2026-10-10', step: 'ots_submit', message: 'm' }] }, now)).toHaveLength(1);
-		// An older day's failure does not fail today's check; before 10:00 nothing is required.
+		// An older day's failure does not fail today's check. L-12 (R362): before
+		// 10:00 the day before yesterday is owed instead, so a missing record is
+		// still a problem (it used to pass because nothing at all was checked).
 		expect(recordProblems({ ...good, failed_steps: [{ date: '2026-10-01', step: 'ots_upgrade', message: 'm' }] }, now)).toEqual([]);
-		expect(recordProblems({ newest: null, failed_steps: [] }, AT('2026-10-11T09:59:00Z'))).toEqual([]);
+		expect(recordProblems({ newest: null, failed_steps: [] }, AT('2026-10-11T09:59:00Z'))).toEqual(['newest record is none, expected 2026-10-09']);
 		// No day before the first owed one (2026-10-09) is required; that day is.
 		expect(recordProblems({ newest: null, failed_steps: [] }, AT('2026-10-09T10:15:00Z'))).toEqual([]);
 		expect(recordProblems({ newest: null, failed_steps: [] }, AT('2026-10-10T10:15:00Z'))).toEqual(['newest record is none, expected 2026-10-09']);
@@ -768,5 +770,80 @@ describe('H6 record: served surfaces', () => {
 		// Control: a real date is served.
 		await runHoRecordJob(testEnv, { now: AT('2026-09-02T09:30:00Z'), fetch: fakeCalendars().fetchFn });
 		expect((await call('/record/2026-09-01')).status).toBe(200);
+	});
+});
+
+// L-12 (lesson R362): a deploy handoff tested /record by comparing the newest
+// date with yesterday's. Yesterday's record is built by the 0 9 * * * job, so
+// that test is false every day from 00:00 UTC until the build, and a deploy
+// that crossed midnight would have rolled back a good worker. /record's own
+// expected_newest_date made the same mistake on the public surface, and the
+// health check's rule checked nothing at all before 10:00. Both now follow one
+// build-aware rule in scripts/record-check.mjs.
+describe('L-12 record: build-aware freshness', () => {
+	it('the check grace ends after the 09:00 build, never before it', () => {
+		const buildHour = haltDigestFinalAt('2026-09-01').getUTCHours();
+		expect(buildHour).toBe(9);
+		expect(RECORD_CHECK_FROM_UTC_HOUR).toBeGreaterThan(buildHour);
+		expect(RECORD_CHECK_FROM_UTC_HOUR).toBeLessThan(24);
+	});
+
+	it('a healthy record passes at every quarter hour across midnight and the 09:00 build; a missed build fails from 10:00', async () => {
+		const fetchFn = fakeCalendars().fetchFn;
+		// Day 1 built on time.
+		await runHoRecordJob(testEnv, { now: AT('2026-09-02T09:00:00Z'), fetch: fetchFn });
+		const wrong: string[] = [];
+		let built = false;
+		for (let t = Date.parse('2026-09-02T12:00:00Z'); t <= Date.parse('2026-09-03T12:00:00Z'); t += 15 * 60_000) {
+			// The cron runs 20 minutes late, so the window between 09:00 and the build is exercised.
+			if (!built && t >= Date.parse('2026-09-03T09:20:00Z')) {
+				const run = await runHoRecordJob(testEnv, { now: AT('2026-09-03T09:20:00Z'), fetch: fetchFn });
+				expect(run.built.map((b) => b.date)).toEqual(['2026-09-02']);
+				built = true;
+			}
+			pinClock(new Date(t).toISOString());
+			const idx = await (await call('/record')).json() as Record<string, any>;
+			const at = new Date(t).toISOString();
+			const problems = recordProblems(idx, new Date(t), '2000-01-01');
+			if (problems.length > 0) wrong.push(`${at} check: ${problems.join('; ')}`);
+			if (idx.expected_newest_date !== idx.newest?.date) wrong.push(`${at} /record: newest ${idx.newest?.date}, expected_newest_date ${idx.expected_newest_date}`);
+			vi.useRealTimers();
+		}
+		expect(wrong).toEqual([]);
+		// Control: the next day's build never runs. Before 10:00 nothing is owed yet;
+		// from 10:00 both the check and /record itself say the record is stale.
+		pinClock('2026-09-04T09:45:00Z');
+		const early = await (await call('/record')).json() as Record<string, any>;
+		expect(recordProblems(early, new Date(), '2000-01-01')).toEqual([]);
+		expect(early.expected_newest_date).toBe('2026-09-02');
+		pinClock('2026-09-04T10:15:00Z');
+		const stale = await (await call('/record')).json() as Record<string, any>;
+		expect(recordProblems(stale, new Date(), '2000-01-01')).toEqual(['newest record is 2026-09-02, expected 2026-09-03']);
+		expect(stale.newest.date).toBe('2026-09-02');
+		expect(stale.expected_newest_date).toBe('2026-09-03');
+	});
+
+	it('before 10:00 the check still requires the day before yesterday: missing, stale, failed and late records are problems', () => {
+		const night = AT('2026-10-11T03:00:00Z');
+		const good = { newest: { date: '2026-10-09', late: false }, failed_steps: [] };
+		expect(recordProblems(good, night)).toEqual([]);
+		expect(recordProblems(good, AT('2026-10-11T00:05:00Z'))).toEqual([]);
+		expect(recordProblems({ newest: null, failed_steps: [] }, night)).toEqual(['newest record is none, expected 2026-10-09']);
+		expect(recordProblems({ ...good, newest: { date: '2026-10-05' } }, night)).toEqual(['newest record is 2026-10-05, expected 2026-10-09']);
+		expect(recordProblems({ ...good, failed_steps: [{ date: '2026-10-09', step: 'ots_submit', message: 'm' }] }, night))
+			.toEqual(['failed step for 2026-10-09: ots_submit: m']);
+		expect(recordProblems({ ...good, newest: { date: '2026-10-09', late: true } }, night)).toEqual(['newest record 2026-10-09 was built late']);
+		expect(recordProblems('not json', night)).toEqual(['GET /record did not return a JSON object']);
+	});
+
+	it('between the 09:00 build and 10:00 either day passes; from 10:00 only yesterday, and only if not late', () => {
+		const mid = AT('2026-10-11T09:30:00Z');
+		expect(recordProblems({ newest: { date: '2026-10-09' }, failed_steps: [] }, mid)).toEqual([]);
+		expect(recordProblems({ newest: { date: '2026-10-10' }, failed_steps: [] }, mid)).toEqual([]);
+		expect(recordProblems({ newest: { date: '2026-10-08' }, failed_steps: [] }, mid)).toEqual(['newest record is 2026-10-08, expected 2026-10-09']);
+		const after = AT('2026-10-11T10:00:00Z');
+		expect(recordProblems({ newest: { date: '2026-10-10' }, failed_steps: [] }, after)).toEqual([]);
+		expect(recordProblems({ newest: { date: '2026-10-10', late: true }, failed_steps: [] }, after)).toEqual(['newest record 2026-10-10 was built late']);
+		expect(recordProblems({ newest: { date: '2026-10-09' }, failed_steps: [] }, after)).toEqual(['newest record is 2026-10-09, expected 2026-10-10']);
 	});
 });

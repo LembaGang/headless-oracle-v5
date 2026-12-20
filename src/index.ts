@@ -5,6 +5,8 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { createClient } from '@supabase/supabase-js';
 import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, parseDetachedFile, bitcoinHeights, type OtsUpgradeResult } from './ots';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
+// L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
+import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
 
 // ─── Integration guides served as text/markdown ──────────────────────────────
 // Wildcard route handler at /docs/integrations/:slug serves these via the
@@ -7948,14 +7950,15 @@ async function hoRecordIndex(env: Env, now: Date): Promise<Record<string, unknow
 	).first<{ w: number | null; pending: number | null; complete: number | null; failed: number | null }>();
 	const { results: failedRows } = await db.prepare(`SELECT date, failed_steps FROM ho_record_proofs WHERE failed_steps != '[]' ORDER BY date ASC`).all<{ date: string; failed_steps: string }>();
 	const failedSteps = (failedRows ?? []).flatMap((r) => (JSON.parse(r.failed_steps) as HoFailedStep[]).map((f) => ({ date: r.date, ...f })));
-	const yd = new Date(now);
-	yd.setUTCDate(yd.getUTCDate() - 1);
 	const key = await hoWitnessKey(env);
 	const out: Record<string, unknown> = {
 		schema:      'ho-record-index/1',
 		description: 'Once a UTC day Headless Oracle publishes a signed, hash-chained record of its own previous day: the halt digest it served, the receipt-verify registry index, and counts of witness checkpoints, MCP use and x402 settlements. ' +
 			'Each record is witnessed by Chirindo Witness, which is HO itself, and timestamped with OpenTimestamps; a proof becomes a Bitcoin attestation once the calendars confirm it.',
-		expected_newest_date: yd.toISOString().slice(0, 10),
+		// L-12 (R362): build-aware. Yesterday's record is built by the 0 9 * * *
+		// job, so until it is built (and up to 10:00 UTC) the day before
+		// yesterday's is the expected newest; a healthy record never reads stale.
+		expected_newest_date: recordExpectedNewestDate(now, newest?.date ?? null),
 		newest: newest ? {
 			date: newest.date, sequence: newest.sequence, record_sha256: newest.record_sha256,
 			late: JSON.parse(newest.record_json).late === true, ...hoRecordUrls(newest.date),
