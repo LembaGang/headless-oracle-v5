@@ -1,0 +1,317 @@
+name: Deploy Worker (on demand)
+
+# Deploys the Worker to production from GitHub, so a deploy no longer needs the
+# founder's laptop. It runs ONLY when started by hand (workflow_dispatch) with
+# the confirm box set to the word "deploy". Nothing here runs on push, merge,
+# pull request or schedule, and no other workflow's triggers were changed.
+#
+# What it does, in order (each step fails the run; nothing is skipped):
+#   1. refuse unless confirm == "deploy"; refuse when a credential is missing
+#   2. check out the requested ref and refuse unless that commit is on main
+#   3. the laptop's gates: chirindo npm version file current
+#      (scripts/sync-chirindo-npm-version.mjs --check, as `npm run deploy`),
+#      tsc --noEmit, the full suite, TEST_COUNT == suite total (as ci.yml),
+#      wrangler deploy --dry-run, scripts/start-smoke.sh (as .githooks/pre-commit)
+#   4. the token check scripts/wrangler-guarded.mjs does on the laptop, through
+#      the same scripts/cf-token-guard-core.mjs: the token must verify, be
+#      active, and be the token id pinned in the repository variable
+#      CLOUDFLARE_DEPLOY_TOKEN_ID (the cloud token is not the laptop token, so
+#      package.json config.cloudflareTokenId cannot be the pin here)
+#   5. record the version live before the deploy (the rollback target), then
+#      `wrangler deploy --tag <short sha>` with the repository's locked wrangler
+#   6. after the deploy, whatever its exit code (OPERATOR deploy procedure,
+#      step 4): the new version id serves 100% of traffic, the version carries
+#      the commit's tag, /v5/health answers OK, /v5/metrics/public serves this
+#      commit's TEST_COUNT, and `npm run test:smoke` passes against production
+#
+# Rollback, if a live check fails: `npx wrangler rollback <previous version id>`
+# with the id this run prints under "Version live before this deploy".
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type the word deploy to deploy to production'
+        required: true
+        type: string
+      ref:
+        description: 'Branch, tag or commit to deploy (must already be on main)'
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+# One production deploy at a time, across every ref. A second request waits;
+# it never cancels one that is running.
+concurrency:
+  group: production-deploy-headless-oracle-v5
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Gate, deploy, live-check
+    timeout-minutes: 40
+
+    steps:
+      - name: Refuse unless confirmed
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "deploy" ]; then
+            echo "::error::Not deployed: the confirm input must be the word deploy (it was something else)."
+            exit 1
+          fi
+
+      - name: Refuse when a credential is missing
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          TOKEN_ID_PIN: ${{ vars.CLOUDFLARE_DEPLOY_TOKEN_ID }}
+        run: |
+          missing=""
+          [ "$HAS_TOKEN" = "true" ] || missing="$missing secret CLOUDFLARE_API_TOKEN,"
+          [ "$HAS_ACCOUNT" = "true" ] || missing="$missing secret CLOUDFLARE_ACCOUNT_ID,"
+          [ -n "$TOKEN_ID_PIN" ] || missing="$missing variable CLOUDFLARE_DEPLOY_TOKEN_ID,"
+          if [ -n "$missing" ]; then
+            echo "::error::Not deployed: missing${missing%,}. Set the Actions secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, and the Actions variable CLOUDFLARE_DEPLOY_TOKEN_ID, on this repository (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "Secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are set; token id pin is $TOKEN_ID_PIN."
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          # Full history, so the ancestry check below can see origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse unless the commit is on main
+        id: ref
+        shell: bash
+        run: |
+          SHA=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Not deployed: $SHA is not on main. Only reviewed commits that have landed on main are deployed."
+            exit 1
+          fi
+          {
+            echo "sha=$SHA"
+            echo "short=$(git rev-parse --short=12 HEAD)"
+            echo "test_count=$(sed -nE 's/^TEST_COUNT = "([0-9]+)".*/\1/p' wrangler.toml)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Deploying $SHA ($(git log -1 --format=%s))"
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      # npm ci installs the wrangler pinned in package-lock.json; every wrangler
+      # call below uses `npx --no-install`, so no other version can be fetched.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Chirindo npm version file is the registry's latest
+        run: node scripts/sync-chirindo-npm-version.mjs --check
+
+      - name: Write .dev.vars (test-only values — not production keys)
+        run: |
+          {
+            printf 'ED25519_PRIVATE_KEY=ae0bbb58025719e317bc2eb6e0a31d59f8cd61bcbf011132750a61a1ecd1b872\n' # gitleaks:allow (test-only seed, same as ci.yml; the suite pins its public key)
+            printf 'ED25519_PUBLIC_KEY=f8af78f563e8aa698b35b0b2511cd430a8c4aa6f7960534bb2b7e22d9b4a3fb8\n'
+            printf 'PUBLIC_KEY_ID=key_test_v1\n'
+            printf 'MASTER_API_KEY=test_master_key_local_only\n'
+            printf 'BETA_API_KEYS=test_beta_key_1,test_beta_key_2\n'
+            printf 'ORACLE_PAYMENT_ADDRESS=0x26D4Ffe98017D2f160E2dAaE9d119e3d8b860AD3\n'
+            printf 'X402_TEST_WALLET=0x26d4ffe98017d2f160e2daae9d119e3d8b860ad3\n'
+            printf 'SUPABASE_URL=https://test-placeholder.supabase.co\n'
+            printf 'SUPABASE_SERVICE_ROLE_KEY=test_supabase_service_role_key_placeholder\n'
+            printf 'PADDLE_API_KEY=pdl_apikey_test_placeholder_for_local_tests\n'
+            printf 'PADDLE_WEBHOOK_SECRET=pdl_ntfset_test_placeholder_for_local_tests\n'
+            printf 'PADDLE_PRICE_ID=pri_test_placeholder_for_local_tests\n'
+            printf 'PADDLE_PRICE_ID_BUILDER=pri_test_builder_placeholder\n'
+            printf 'PADDLE_PRICE_ID_PRO=pri_test_pro_placeholder\n'
+            printf 'PADDLE_PRICE_ID_PROTOCOL=pri_test_protocol_placeholder\n'
+            printf 'PADDLE_PRICE_ID_CREDITS=pri_test_credits_placeholder\n'
+            printf 'RESEND_API_KEY=re_test_placeholder_for_local_tests\n'
+          } > .dev.vars
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Full test suite
+        shell: bash
+        run: |
+          set -o pipefail
+          npx vitest run 2>&1 | tee /tmp/vitest.log
+
+      - name: TEST_COUNT in wrangler.toml matches the suite
+        shell: bash
+        env:
+          TOML_COUNT: ${{ steps.ref.outputs.test_count }}
+        run: |
+          COUNT=$(bash scripts/vitest-count.sh /tmp/vitest.log)
+          echo "vitest: $COUNT | wrangler.toml TEST_COUNT: $TOML_COUNT"
+          if [ "$COUNT" != "$TOML_COUNT" ]; then
+            echo "::error::Not deployed: TEST_COUNT in wrangler.toml ($TOML_COUNT) does not match the suite ($COUNT). TEST_COUNT is served at /v5/metrics/public."
+            exit 1
+          fi
+
+      - name: wrangler deploy --dry-run
+        run: npx --no-install wrangler deploy --dry-run >/dev/null
+
+      - name: Start smoke (worker boots and serves)
+        shell: bash
+        run: bash scripts/start-smoke.sh
+
+      # .dev.vars is for local runs only; it never needs to be beside a real deploy.
+      - name: Remove test-only .dev.vars
+        run: rm -f .dev.vars
+
+      - name: Cloudflare token is the pinned deploy token (same check as the laptop guard)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TOKEN_ID_PIN: ${{ vars.CLOUDFLARE_DEPLOY_TOKEN_ID }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/token-check.mjs" <<'EOF'
+          import { pathToFileURL } from 'node:url';
+          import { join } from 'node:path';
+          const core = pathToFileURL(join(process.env.GITHUB_WORKSPACE, 'scripts', 'cf-token-guard-core.mjs')).href;
+          const { checkCloudflareToken } = await import(core);
+          if (!/^[0-9a-f]{32}$/.test(process.env.TOKEN_ID_PIN || '')) {
+            console.log('::error::Not deployed: the Actions variable CLOUDFLARE_DEPLOY_TOKEN_ID must be the 32-hex id of the deploy token.');
+            process.exit(2);
+          }
+          const verify = async (token) => {
+            const r = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+              headers: { authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(15000),
+            });
+            let body = null;
+            try { body = await r.json(); } catch { body = null; }
+            return { httpStatus: r.status, body };
+          };
+          const check = await checkCloudflareToken({ env: process.env, expectedId: process.env.TOKEN_ID_PIN, verify });
+          if (!check.ok) {
+            console.log(`::error::Not deployed: [cf-guard] ${check.code}: ${check.message}`);
+            process.exitCode = 2;
+          } else {
+            console.log(`[cf-guard] OK: token id ${check.tokenId} active and pinned.`);
+          }
+          EOF
+          node "$RUNNER_TEMP/token-check.mjs"
+
+      - name: Version live before this deploy (rollback target)
+        id: before
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          npx --no-install wrangler deployments status --json > "$RUNNER_TEMP/before.json"
+          # JavaScript template literals in single quotes, not shell expansions.
+          # shellcheck disable=SC2016
+          PREV=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(d.versions.map(v=>`${v.version_id}@${v.percentage}%`).join(" "))' "$RUNNER_TEMP/before.json")
+          echo "Version live before this deploy: $PREV"
+          echo "previous=$PREV" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SHA: ${{ steps.ref.outputs.sha }}
+          SHORT: ${{ steps.ref.outputs.short }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          npx --no-install wrangler deploy --tag "$SHORT" --message "GitHub deploy of $SHA ($RUN_URL)" 2>&1 | tee "$RUNNER_TEMP/deploy.log" || rc=$?
+          VERSION=$(sed -nE 's/.*Current Version ID:[[:space:]]*([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/deploy.log" | tail -1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "wrangler deploy exit $rc; uploaded version ${VERSION:-<none read>}"
+          exit $rc
+
+      # The live checks run whatever the deploy's exit code, as the deploy
+      # procedure requires: an upload can succeed while a later wrangler step fails.
+      - name: Live check 1 of 3 — the new version serves 100% and carries this commit's tag
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.deploy.outputs.version }}
+          SHORT: ${{ steps.ref.outputs.short }}
+        shell: bash
+        run: |
+          if [ -z "$VERSION" ]; then
+            echo "::error::No version id was read from the wrangler deploy output, so the deploy cannot be confirmed."
+            exit 1
+          fi
+          npx --no-install wrangler deployments status --json > "$RUNNER_TEMP/after.json"
+          npx --no-install wrangler versions view "$VERSION" --json > "$RUNNER_TEMP/version.json"
+          # JavaScript template literals in single quotes, not shell expansions.
+          # shellcheck disable=SC2016
+          node -e '
+            const fs = require("fs");
+            const [after, version, want, tag] = process.argv.slice(1);
+            const d = JSON.parse(fs.readFileSync(after, "utf8"));
+            const v = JSON.parse(fs.readFileSync(version, "utf8"));
+            const live = d.versions.find((x) => x.version_id === want);
+            const got = (v.annotations || {})["workers/tag"];
+            const errs = [];
+            if (!live || live.percentage !== 100) errs.push(`live deployment is ${d.versions.map((x) => `${x.version_id}@${x.percentage}%`).join(" ")}, not ${want}@100%`);
+            if (got !== tag) errs.push(`version ${want} carries tag ${got}, expected ${tag}`);
+            if (errs.length) { console.log(`::error::${errs.join("; ")}`); process.exit(1); }
+            console.log(`OK: ${want} serves 100% of traffic and carries tag ${tag}.`);
+          ' "$RUNNER_TEMP/after.json" "$RUNNER_TEMP/version.json" "$VERSION" "$SHORT"
+
+      - name: Live check 2 of 3 — /v5/health OK and /v5/metrics/public serves this commit's TEST_COUNT
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          WANT_COUNT: ${{ steps.ref.outputs.test_count }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          # Up to 3 minutes for the edge to pick the new version up.
+          for i in $(seq 1 18); do
+            HEALTH=$(curl -sS -m 15 -o "$RUNNER_TEMP/health.json" -w '%{http_code}' "https://headlessoracle.com/v5/health?deploy_check=$RUN_ID" || echo 000)
+            STATUS=$(node -e 'try{const b=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log((b.receipt??b).status)}catch{console.log("unreadable")}' "$RUNNER_TEMP/health.json")
+            METRICS=$(curl -sS -m 15 -o "$RUNNER_TEMP/metrics.json" -w '%{http_code}' "https://headlessoracle.com/v5/metrics/public?deploy_check=$RUN_ID" || echo 000)
+            COUNT=$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tests_passing)}catch{console.log("unreadable")}' "$RUNNER_TEMP/metrics.json")
+            echo "try $i: /v5/health $HEALTH status=$STATUS | /v5/metrics/public $METRICS tests_passing=$COUNT (want $WANT_COUNT)"
+            if [ "$HEALTH" = "200" ] && [ "$STATUS" = "OK" ] && [ "$METRICS" = "200" ] && [ "$COUNT" = "$WANT_COUNT" ]; then
+              echo "OK: production answers healthy and serves TEST_COUNT $WANT_COUNT."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Production did not answer healthy with TEST_COUNT $WANT_COUNT within 3 minutes."
+          exit 1
+
+      - name: Live check 3 of 3 — production smoke suite (npm run test:smoke)
+        if: always() && steps.deploy.outcome != 'skipped'
+        run: npm run test:smoke
+
+      - name: Summary
+        if: always()
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+          PREV: ${{ steps.before.outputs.previous }}
+          VERSION: ${{ steps.deploy.outputs.version }}
+          DEPLOY: ${{ steps.deploy.outcome }}
+          STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          {
+            echo "### Worker deploy: $STATUS"
+            echo ""
+            echo "- Commit: \`${SHA:-not reached}\`"
+            echo "- Deploy step: ${DEPLOY:-not reached}"
+            echo "- New version: \`${VERSION:-none}\`"
+            echo "- Version live before this deploy (rollback target): \`${PREV:-not read}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
