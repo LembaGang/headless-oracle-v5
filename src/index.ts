@@ -6504,6 +6504,76 @@ const WATCHDOG_MAILPOLLER_WORKFLOW = 'poll.yml';
 const WATCHDOG_MAILPOLLER_MAX_AGE_HOURS = 3;
 const WATCHDOG_MAILPOLLER_URL = `https://api.github.com/repos/${WATCHDOG_MAILPOLLER_REPO}/actions/workflows/${WATCHDOG_MAILPOLLER_WORKFLOW}/runs?status=success&per_page=1`;
 
+// L-04 (R455): from about 13 to 18 Dec 2026 GitHub stopped every job of the
+// account's private repositories for billing, and /record named the stale
+// producers as failed steps for five days while each reader rediscovered the
+// cause by hand. When a stale producer's newest run failed and one of its
+// jobs carries GitHub's billing annotation, the step is named with state
+// blocked_on_billing instead: served under blocked_steps, not failed_steps,
+// and still mailed to the founder. Any other failure, or an answer that cannot
+// be read, leaves the step failed exactly as before (unknown is stale).
+const BLOCKED_ON_BILLING = 'blocked_on_billing';
+// GitHub's annotation, as the check-run annotations API returned it for every
+// blocked job on 16 Dec 2026 (CC_REPORT_2026-12-16_actions-failures.md):
+// "The job was not started because recent account payments have failed or your
+// spending limit needs to be increased. Please check the 'Billing & plans'
+// section in your settings". Matched on its fixed opening and a billing term,
+// so the variant for a locked account ("... due to a billing issue") counts too.
+export function isGithubBillingAnnotation(message: unknown): boolean {
+	return typeof message === 'string'
+		&& /^The job was not started because /.test(message)
+		&& /(account payments have failed|spending limit|billing)/i.test(message);
+}
+// The GitHub workflow behind each watched step. ho-radar's is public, so GitHub
+// does not bill it, but a locked account stops it too.
+const WATCHDOG_PRODUCERS: Readonly<Record<string, { repo: string; workflow: string }>> = {
+	watchdog_m1:         { repo: 'LembaGang/m1-xagent-card', workflow: 'snapshot.yml' },
+	watchdog_radar:      { repo: 'LembaGang/ho-radar', workflow: 'radar.yml' },
+	watchdog_mailpoller: { repo: WATCHDOG_MAILPOLLER_REPO, workflow: WATCHDOG_MAILPOLLER_WORKFLOW },
+};
+// At most this many failed jobs of one run have their annotations read.
+const BILLING_MAX_JOBS = 3;
+
+export function blockedOnBillingSentence(repo: string, workflow: string): string {
+	return `Blocked on billing: GitHub Actions did not start the newest run of ${repo} ${workflow} because the GitHub account's billing needs attention (a failed payment or a spending limit), so this check is paused, not failed, until billing is fixed.`;
+}
+
+// Reads the producer's newest run, its failed jobs, and their check-run
+// annotations. Returns the billing annotation's text, or null: no run, a run
+// that did not fail, no billing annotation, or anything unreadable.
+export async function githubBillingHold(token: string, doFetch: HoFetch, repo: string, workflow: string): Promise<string | null> {
+	const get = async (url: string): Promise<unknown> => {
+		const res = await doFetch(url, {
+			headers: {
+				'Authorization':        `Bearer ${token}`,
+				'Accept':               'application/vnd.github+json',
+				'X-GitHub-Api-Version': '2022-11-28',
+				'User-Agent':           'headless-oracle-watchdog',
+			},
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+		return res.json();
+	};
+	try {
+		const runs = await get(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=1`) as { workflow_runs?: Array<{ id?: unknown; status?: unknown; conclusion?: unknown }> };
+		const run = runs.workflow_runs?.[0];
+		if (!run || typeof run.id !== 'number' || run.status !== 'completed' || (run.conclusion !== 'failure' && run.conclusion !== 'startup_failure')) return null;
+		const jobs = await get(`https://api.github.com/repos/${repo}/actions/runs/${run.id}/jobs?per_page=30`) as { jobs?: Array<{ id?: unknown; conclusion?: unknown }> };
+		const failed = (jobs.jobs ?? []).filter((j) => typeof j.id === 'number' && j.conclusion === 'failure').slice(0, BILLING_MAX_JOBS);
+		for (const job of failed) {
+			const annotations = await get(`https://api.github.com/repos/${repo}/check-runs/${job.id}/annotations`);
+			if (!Array.isArray(annotations)) continue;
+			const hit = annotations.find((a: { message?: unknown }) => isGithubBillingAnnotation(a?.message)) as { message: string } | undefined;
+			if (hit) return hit.message;
+		}
+		return null;
+	} catch (err: unknown) {
+		console.error(JSON.stringify({ event: 'WATCHDOG_BILLING_UNREADABLE', repo, workflow, error: redactForLog(err instanceof Error ? err.message : 'unknown error') }));
+		return null;
+	}
+}
+
 export interface WatchdogHealth {
 	mailpoller_last_success_age_hours: number | null;
 	mailpoller_last_success_at:        string | null;
@@ -6530,7 +6600,7 @@ export function watchdogRadarDate(now: Date): string {
 export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch } = {}): Promise<WatchdogHealth> {
 	const now = opts.now ?? new Date();
 	const doFetch: HoFetch = opts.fetch ?? ((u, i) => fetch(u, i));
-	const failures: { step: string; message: string }[] = [];
+	const failures: { step: string; message: string; blocked?: { detail: string } }[] = [];
 
 	const watch = WATCHDOG_WITNESS_WATCHES[0];
 	let newestAt: string | null = null;
@@ -6617,6 +6687,19 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 		}
 	}
 
+	// L-04 (R455): a stale producer that GitHub stopped for billing is named as
+	// blocked_on_billing; the stale-age message is kept as its detail.
+	if (env.GITHUB_DISPATCH_TOKEN) {
+		for (const f of failures) {
+			const producer = WATCHDOG_PRODUCERS[f.step];
+			if (!producer) continue;
+			const hold = await githubBillingHold(env.GITHUB_DISPATCH_TOKEN, doFetch, producer.repo, producer.workflow);
+			if (hold === null) continue;
+			f.blocked = { detail: f.message };
+			f.message = blockedOnBillingSentence(producer.repo, producer.workflow);
+		}
+	}
+
 	const health: WatchdogHealth = {
 		mailpoller_last_success_age_hours: pollerAge,
 		mailpoller_last_success_at:        pollerAt,
@@ -6629,13 +6712,14 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 	await env.ORACLE_TELEMETRY.put('watchdog_health', JSON.stringify(health)).catch(() => {});
 
 	const steps = [watch.step, WATCHDOG_RADAR_STEP, WATCHDOG_MAILPOLLER_STEP];
-	const newlyFailed: { step: string; message: string }[] = [];
+	const newlyFailed: { step: string; message: string; blocked?: { detail: string } }[] = [];
 	if (env.HALT_ARCHIVE) {
 		await ensureHoRecordSchema(env);
 		const hdb = env.HALT_ARCHIVE;
 		// One live alarm per step: cleared from every day it was left on, set on
 		// the newest record.
 		const wasFailed = new Set<string>();
+		const wasBlocked = new Set<string>();
 		for (const step of steps) {
 			const { results: flagged } = await hdb.prepare(
 				`SELECT date FROM ho_record_proofs WHERE failed_steps LIKE ?`,
@@ -6643,6 +6727,7 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 			for (const { date } of flagged ?? []) {
 				wasFailed.add(step);
 				const p = await hoReadProofs(hdb, date);
+				if (p.failed.some((f) => f.step === step && hoIsBlocked(f))) wasBlocked.add(step);
 				hoClearFailed(p, step);
 				await hoWriteProofs(hdb, date, p, now);
 			}
@@ -6651,8 +6736,10 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 		if (newest && failures.length > 0) {
 			const p = await hoReadProofs(hdb, newest.date);
 			for (const f of failures) {
-				hoSetFailed(p, newest.date, f.step, f.message, now);
-				if (!wasFailed.has(f.step)) newlyFailed.push(f);
+				hoSetFailed(p, newest.date, f.step, f.message, now, f.blocked);
+				// Mailed when the step turns failed, and again when it turns
+				// blocked on billing, because that names the cause.
+				if (!wasFailed.has(f.step) || (f.blocked && !wasBlocked.has(f.step))) newlyFailed.push(f);
 			}
 			await hoWriteProofs(hdb, newest.date, p, now);
 		}
@@ -6667,8 +6754,10 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 					body: JSON.stringify({
 						from:    'Headless Oracle <hello@headlessoracle.com>',
 						to:      [FOUNDER_NOTIFICATION_EMAIL],
-						subject: `Headless Oracle watchdog: ${f.step} failed`,
-						text:    `${f.message}\n\nNamed as a failed step on https://headlessoracle.com/record. It clears by itself on the first hourly run that finds it fresh. This mail is sent once when the step turns failed, not on every run.`,
+						subject: f.blocked ? `Headless Oracle watchdog: ${f.step} blocked on billing` : `Headless Oracle watchdog: ${f.step} failed`,
+						text:    f.blocked
+							? `${f.message}\n\n${f.blocked.detail}\n\nGitHub's annotation on the newest run says the job was not started for billing: check Billing & plans in the GitHub account settings. Named under blocked_steps on https://headlessoracle.com/record, not as a failed step. It clears by itself on the first hourly run that finds the producer fresh. This mail is sent once when the step turns blocked, not on every run.`
+							: `${f.message}\n\nNamed as a failed step on https://headlessoracle.com/record. It clears by itself on the first hourly run that finds it fresh. This mail is sent once when the step turns failed, not on every run.`,
 					}),
 				});
 				if (!res.ok) {
@@ -7582,7 +7671,11 @@ export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, pu
 
 // ── proofs rows ─────────────────────────────────────────────────────────────
 
-interface HoFailedStep { step: string; message: string; at: string }
+// L-04 (R455): a step can carry state blocked_on_billing. It is kept in the
+// same failed_steps column (no migration) but served apart, under
+// blocked_steps, so a vendor billing hold is named and is not a failure.
+interface HoFailedStep { step: string; message: string; at: string; state?: typeof BLOCKED_ON_BILLING; detail?: string }
+const hoIsBlocked = (f: { state?: string }): boolean => f.state === BLOCKED_ON_BILLING;
 interface HoOtsHistory { at: string; event: 'submitted' | 'upgraded'; sha256: string; bytes_base64: string }
 interface HoOtsState {
 	digest: string;
@@ -7618,10 +7711,10 @@ async function hoWriteProofs(db: D1Database, date: string, p: HoProofs, now: Dat
 	).run();
 }
 
-function hoSetFailed(p: HoProofs, date: string, step: string, message: string, now: Date): void {
+function hoSetFailed(p: HoProofs, date: string, step: string, message: string, now: Date, blocked?: { detail: string }): void {
 	console.error(`HO_RECORD_ERROR: ${step}: ${date}: ${message}`);
 	p.failed = p.failed.filter((f) => f.step !== step);
-	p.failed.push({ step, message, at: now.toISOString() });
+	p.failed.push(blocked ? { step, message, at: now.toISOString(), state: BLOCKED_ON_BILLING, detail: blocked.detail } : { step, message, at: now.toISOString() });
 }
 function hoClearFailed(p: HoProofs, step: string): void {
 	p.failed = p.failed.filter((f) => f.step !== step);
@@ -7750,6 +7843,7 @@ export interface HoRecordRunResult {
 	external_subrequests:  number;
 	external_budget:       number;
 	failed_steps:          { date: string; step: string; message: string }[];
+	blocked_steps:         { date: string; step: string; message: string }[];
 	step_ms:               HoRecordStepMs;
 }
 
@@ -7775,7 +7869,7 @@ export async function runHoRecordJob(env: Env, opts: { now?: Date; fetch?: HoFet
 	const stepMs: HoRecordStepMs = { total: 0, registry: 0, days: [], retries: 0, upgrades: 0 };
 	const result: HoRecordRunResult = {
 		yesterday, built: [], not_built_reason: null, days_left_for_next_run: 0, upgrades: [],
-		external_subrequests: 0, external_budget: HO_RECORD_EXTERNAL_BUDGET, failed_steps: [], step_ms: stepMs,
+		external_subrequests: 0, external_budget: HO_RECORD_EXTERNAL_BUDGET, failed_steps: [], blocked_steps: [], step_ms: stepMs,
 	};
 
 	let last = await db.prepare(`SELECT * FROM ho_records ORDER BY sequence DESC LIMIT 1`).first<HoRecordRow>();
@@ -7916,7 +8010,7 @@ export async function runHoRecordJob(env: Env, opts: { now?: Date; fetch?: HoFet
 	}
 
 	const { results: failedRows } = await db.prepare(`SELECT date, failed_steps FROM ho_record_proofs WHERE failed_steps != '[]' ORDER BY date ASC`).all<{ date: string; failed_steps: string }>();
-	for (const r of failedRows ?? []) for (const f of JSON.parse(r.failed_steps) as HoFailedStep[]) result.failed_steps.push({ date: r.date, step: f.step, message: f.message });
+	for (const r of failedRows ?? []) for (const f of JSON.parse(r.failed_steps) as HoFailedStep[]) (hoIsBlocked(f) ? result.blocked_steps : result.failed_steps).push({ date: r.date, step: f.step, message: f.message });
 	result.external_subrequests = external;
 	stepMs.total = msSince(jobStartedMs);
 	return result;
@@ -7947,7 +8041,9 @@ async function hoRecordIndex(env: Env, now: Date): Promise<Record<string, unknow
 		 FROM ho_record_proofs`,
 	).first<{ w: number | null; pending: number | null; complete: number | null; failed: number | null }>();
 	const { results: failedRows } = await db.prepare(`SELECT date, failed_steps FROM ho_record_proofs WHERE failed_steps != '[]' ORDER BY date ASC`).all<{ date: string; failed_steps: string }>();
-	const failedSteps = (failedRows ?? []).flatMap((r) => (JSON.parse(r.failed_steps) as HoFailedStep[]).map((f) => ({ date: r.date, ...f })));
+	const allSteps = (failedRows ?? []).flatMap((r) => (JSON.parse(r.failed_steps) as HoFailedStep[]).map((f) => ({ date: r.date, ...f })));
+	const failedSteps = allSteps.filter((f) => !hoIsBlocked(f));
+	const blockedSteps = allSteps.filter(hoIsBlocked);
 	const yd = new Date(now);
 	yd.setUTCDate(yd.getUTCDate() - 1);
 	const key = await hoWitnessKey(env);
@@ -7965,6 +8061,8 @@ async function hoRecordIndex(env: Env, now: Date): Promise<Record<string, unknow
 		witness_receipts: proofs?.w ?? 0,
 		ots_proofs:       { pending: proofs?.pending ?? 0, complete: proofs?.complete ?? 0, failed: proofs?.failed ?? 0 },
 		failed_steps:     failedSteps,
+		// L-04 (R455): producers GitHub stopped for billing; named, not failed.
+		blocked_steps:    blockedSteps,
 		signing_key:      { public_key_id: env.PUBLIC_KEY_ID, keys_url: 'https://headlessoracle.com/v5/keys' },
 		witness_key:      key ? {
 			kty: 'OKP', crv: 'Ed25519', x: key.x, kid: key.kid, kid_rule: 'RFC 7638 thumbprint, base64url without padding',
@@ -8014,6 +8112,7 @@ function hoRecordMarkdown(idx: Record<string, unknown>): string {
 		n ? `- OpenTimestamps proof: ${n.ots_url}` : '',
 		`- Records: ${idx.records}; witness receipts: ${idx.witness_receipts}; OpenTimestamps proofs pending ${ots.pending}, complete ${ots.complete}, failed ${ots.failed}`,
 		`- Failed steps: ${(idx.failed_steps as unknown[]).length === 0 ? 'none' : JSON.stringify(idx.failed_steps)}`,
+		...((idx.blocked_steps as { step: string; message: string }[]).map((b) => `- Blocked on billing (${b.step}): ${b.message}`)),
 		`- Signing key: ${(idx.signing_key as Record<string, string>).public_key_id} at https://headlessoracle.com/v5/keys`,
 		wk ? `- Witness key (dedicated to this record): kid ${wk.kid}, JWK {"kty":"OKP","crv":"Ed25519","x":"${wk.x}"}, session_id ${HO_RECORD_SESSION_ID}` : '- Witness key: not configured on this deployment.',
 		'',
@@ -8104,7 +8203,8 @@ async function serveRecordRoutes(request: Request, env: Env, url: URL, json: Wit
 			chain_entry:   chainEntry,
 			witness:       proofs.witness ? { ...proofs.witness, statement: HO_RECORD_WITNESS_STATEMENT } : null,
 			ots,
-			failed_steps:  proofs.failed,
+			failed_steps:  proofs.failed.filter((f) => !hoIsBlocked(f)),
+			blocked_steps: proofs.failed.filter(hoIsBlocked),
 			honest_limits: HO_RECORD_LIMITS,
 		});
 	} catch (err: unknown) {
@@ -13544,6 +13644,7 @@ const OPENAPI_SPEC = {
 						schema: { type: 'string', enum: ['ho-record-index/1'] }, expected_newest_date: { type: 'string', format: 'date' },
 						newest: { type: 'object', nullable: true }, chain_head: { type: 'object', nullable: true }, records: { type: 'integer' },
 						witness_receipts: { type: 'integer' }, ots_proofs: { type: 'object' }, failed_steps: { type: 'array', items: { type: 'object' } },
+						blocked_steps: { type: 'array', description: 'Steps paused by a vendor hold, not failed: state blocked_on_billing names a producer whose newest GitHub Actions run GitHub did not start because of the account\'s billing.', items: { type: 'object' } },
 						signing_key: { type: 'object' }, witness_key: { type: 'object', nullable: true }, verify: { type: 'array', items: { type: 'string' } },
 						ho_operated_witness_keys: { type: 'array', description: `Witness keys Headless Oracle runs itself, which witness_distinct_keys_outside_ho leaves out; that count also leaves out every checkpoint whose session_id begins with "${HO_OWN_SESSION_PREFIX}".`, items: { type: 'object', properties: { kid: { type: 'string' }, purpose: { type: 'string' }, first_seen: { type: 'string', format: 'date-time' } } } },
 						honest_limits: { type: 'array', items: { type: 'string' } },
@@ -13586,7 +13687,7 @@ const OPENAPI_SPEC = {
 				summary:     'Witness receipt, chain entry and OpenTimestamps status for one record',
 				parameters:  [{ name: 'date', in: 'path', required: true, schema: { type: 'string', format: 'date' } }],
 				responses: {
-					'200': { description: 'Proofs', content: { 'application/json': { schema: { type: 'object', properties: { schema: { type: 'string', enum: ['ho-record-proofs/1'] }, chain_entry: { type: 'object', nullable: true }, witness: { type: 'object', nullable: true }, ots: { type: 'object', nullable: true }, failed_steps: { type: 'array', items: { type: 'object' } } } } } } },
+					'200': { description: 'Proofs', content: { 'application/json': { schema: { type: 'object', properties: { schema: { type: 'string', enum: ['ho-record-proofs/1'] }, chain_entry: { type: 'object', nullable: true }, witness: { type: 'object', nullable: true }, ots: { type: 'object', nullable: true }, failed_steps: { type: 'array', items: { type: 'object' } }, blocked_steps: { type: 'array', items: { type: 'object' } } } } } } },
 					'404': { description: 'No record for this date' },
 				},
 			},
@@ -19216,7 +19317,7 @@ export default {
 						radar_date:                     watchdog ? watchdog.radar_date : null,
 						radar_yesterday_summary:        watchdog ? watchdog.radar_yesterday_summary : null,
 						computed_at:                    watchdog ? watchdog.computed_at : null,
-						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder).`,
+						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run GitHub did not start for billing (its job annotation says so) is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
 					},
 					dispatcher: {
 						token_configured: !!env.GITHUB_DISPATCH_TOKEN,

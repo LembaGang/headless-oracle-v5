@@ -1,0 +1,14 @@
+[
+ {
+  "path": ".github",
+  "start_line": 17,
+  "end_line": 17,
+  "start_column": null,
+  "end_column": null,
+  "annotation_level": "failure",
+  "title": "",
+  "message": "Process completed with exit code 1.",
+  "raw_details": "",
+  "blob_href": ""
+ }
+]

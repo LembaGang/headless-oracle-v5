@@ -1,0 +1,15 @@
+{
+ "total_count": 1,
+ "workflow_runs": [
+  {
+   "id": 49717018600,
+   "name": "poll",
+   "path": ".github/workflows/poll.yml",
+   "event": "schedule",
+   "status": "completed",
+   "conclusion": "failure",
+   "created_at": "2026-12-16T04:17:25Z",
+   "updated_at": "2026-12-16T04:17:29Z"
+  }
+ ]
+}
