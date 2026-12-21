@@ -75,7 +75,8 @@ Still requires explicit confirmation in the message:
 **ORACLE_OVERRIDES must never contain telemetry data.** Operators scan it for active circuit breakers.
 
 ## Current State (update this section after every significant session)
-<!-- Last updated: 2026-11-02 (B-445 T2, deploy of 72fc43f): live 11372a7c; suite 1830 deployed -->
+<!-- Last updated: 2026-12-21 (deploy of 04f28da): live 3883297a; suite 2463 deployed -->
+<!-- Before: 2026-11-02 (B-445 T2, deploy of 72fc43f): live 11372a7c; suite 1830 deployed -->
 <!-- Before: 2026-10-22 (B-292, deploy of 9d934a9e): live 777006a4; suite 1795 deployed -->
 <!-- Before: 2026-10-05 — H4a agent front door; TEST_COUNT 1667 -->
 <!-- Before: 2026-10-04T13Z — H2/H2b key on screen deployed (63974cb5) and pushed (afc1c80); TEST_COUNT 1589 -->
@@ -84,6 +85,16 @@ Still requires explicit confirmation in the message:
 Every version, count and transaction below cites the run that produced it. Nothing
 here is carried forward from an earlier stamp unverified.
 
+- **2026-12-21: every 402 is no-store; trial counter observable; L-04 and L-12 live** (`04f28da`,
+  PR #56, fast-forward). First cloud deploy (deploy.yml run 50773154425, dispatched with confirm
+  `deploy` on Michael's word "Build it and deploy once done"): live **`3883297a-031d-462f-b00a-b17d9648718e`**,
+  replacing `a5c555aa`; suite **2457 -> 2463**, smoke 11/11, health and TEST_COUNT live. Ships
+  L-12 (`/record` freshness), L-04 (`blocked_on_billing`; reads check-run annotations, so it works
+  only once the dispatch token has Checks: read) and #56: `json()` adds `Cache-Control: no-store`
+  to every 402 (promised to Optitransfer 19 Dec); `TRIAL_COUNTER_TIMING` log per counter call,
+  `trial_do_slow` (>500 ms reserve), `trial_do_commit_error`, `trial_do_release_error`. Live
+  logs after the deploy: reserve 183 ms, commit 15 ms. Not yet read live: the 402's
+  Cache-Control header (the cloud session cannot reach the host).
 - **2026-12-19: the keyless trial is exact under bursts** (`756f56f`, pushed `996c273..756f56f`).
   Live **`a5c555aa-3077-481f-99fb-cd5958fdb2e5`** (deploy exit 0, all routes listed; the v3
   `new_sqlite_classes = ["TrialCounter"]` migration accepted beside the KV-backed v1/v2

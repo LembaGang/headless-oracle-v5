@@ -6,7 +6,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Changed (2026-12-21)
+### Changed (2026-12-21, deployed `3883297a`)
 - Every 402 answer carries `Cache-Control: no-store`, as the signed receipts already do (raised by Ryan Gillespie, Optitransfer, 19 Dec). Bodies and payment headers are unchanged; a route that sets its own Cache-Control keeps it.
 - The keyless trial counter is observable: each counter call logs one `TRIAL_COUNTER_TIMING` line (op, ms, ok); a reserve slower than 500 ms bumps `trial_do_slow:{date}`; a commit or release that fails is logged and bumps `trial_do_commit_error:{date}` or `trial_do_release_error:{date}` instead of passing silently.
 
