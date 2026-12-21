@@ -6,7 +6,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Changed (2026-12-21, not yet deployed)
+### Changed (2026-12-21, deployed `8f15ea13`)
 - L-04 `blocked_on_billing` reads GitHub Actions run and job details instead of check-run annotations. The watchdog token is fine-grained and GitHub offers fine-grained tokens no Checks permission, so the annotation read could never succeed. A watched step is shown as blocked on billing only when the newest run failed and every non-skipped job on it never started: failed with no steps, no runner, within 60 seconds. Anything else, or an answer that cannot be read, leaves the step failed as before. The `/record` sentence and the founder mail now describe that signal instead of the billing message.
 
 ### Changed (2026-12-21, deployed `3883297a`)

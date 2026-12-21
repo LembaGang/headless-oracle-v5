@@ -75,7 +75,8 @@ Still requires explicit confirmation in the message:
 **ORACLE_OVERRIDES must never contain telemetry data.** Operators scan it for active circuit breakers.
 
 ## Current State (update this section after every significant session)
-<!-- Last updated: 2026-12-21 (deploy of 04f28da): live 3883297a; suite 2463 deployed -->
+<!-- Last updated: 2026-12-21 (deploy of 5290df0): live 8f15ea13; suite 2463 deployed -->
+<!-- Before: 2026-12-21 (deploy of 04f28da): live 3883297a; suite 2463 deployed -->
 <!-- Before: 2026-11-02 (B-445 T2, deploy of 72fc43f): live 11372a7c; suite 1830 deployed -->
 <!-- Before: 2026-10-22 (B-292, deploy of 9d934a9e): live 777006a4; suite 1795 deployed -->
 <!-- Before: 2026-10-05 — H4a agent front door; TEST_COUNT 1667 -->
@@ -85,12 +86,19 @@ Still requires explicit confirmation in the message:
 Every version, count and transaction below cites the run that produced it. Nothing
 here is carried forward from an earlier stamp unverified.
 
+- **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,
+  fast-forward). deploy.yml run 50788009651, dispatched on Michael's word "Merge and deploy #58":
+  live **`8f15ea13-1677-41cd-939d-b3a9ae4ace23`**, replacing `3883297a`; suite 2463, all three live
+  checks passed. The dispatch token is fine-grained and GitHub offers it no Checks permission, so
+  L-04 no longer reads check-run annotations: a step is `blocked_on_billing` only when the newest
+  run failed and every non-skipped job failed with no steps and no runner within 60 s. No token
+  change needed.
 - **2026-12-21: every 402 is no-store; trial counter observable; L-04 and L-12 live** (`04f28da`,
   PR #56, fast-forward). First cloud deploy (deploy.yml run 50773154425, dispatched with confirm
   `deploy` on Michael's word "Build it and deploy once done"): live **`3883297a-031d-462f-b00a-b17d9648718e`**,
   replacing `a5c555aa`; suite **2457 -> 2463**, smoke 11/11, health and TEST_COUNT live. Ships
-  L-12 (`/record` freshness), L-04 (`blocked_on_billing`; reads check-run annotations, so it works
-  only once the dispatch token has Checks: read) and #56: `json()` adds `Cache-Control: no-store`
+  L-12 (`/record` freshness), L-04 (`blocked_on_billing`; first read check-run annotations, replaced
+  by L-04b above) and #56: `json()` adds `Cache-Control: no-store`
   to every 402 (promised to Optitransfer 19 Dec); `TRIAL_COUNTER_TIMING` log per counter call,
   `trial_do_slow` (>500 ms reserve), `trial_do_commit_error`, `trial_do_release_error`. Live
   logs after the deploy: reserve 183 ms, commit 15 ms. Not yet read live: the 402's
