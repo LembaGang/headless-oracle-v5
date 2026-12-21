@@ -1,0 +1,168 @@
+{
+ "total_count": 2,
+ "jobs": [
+  {
+   "id": 155012016265,
+   "run_id": 50258801543,
+   "name": "job-1",
+   "status": "completed",
+   "conclusion": "failure",
+   "created_at": "2026-12-18T08:39:47Z",
+   "started_at": "2026-12-18T08:39:50Z",
+   "completed_at": "2026-12-18T08:41:18Z",
+   "runner_id": 1000008908,
+   "runner_name": "GitHub Actions 1000008908",
+   "runner_group_id": 0,
+   "runner_group_name": "GitHub Actions",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "steps": [
+    {
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 2,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 3,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 4,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 5,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 6,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 7,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 8,
+     "status": "completed",
+     "conclusion": "failure"
+    },
+    {
+     "number": 9,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 16,
+     "status": "completed",
+     "conclusion": "skipped"
+    },
+    {
+     "number": 17,
+     "status": "completed",
+     "conclusion": "skipped"
+    },
+    {
+     "number": 18,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 19,
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "id": 155012792982,
+   "run_id": 50258801543,
+   "name": "job-2",
+   "status": "completed",
+   "conclusion": "failure",
+   "created_at": "2026-12-18T08:41:18Z",
+   "started_at": "2026-12-18T08:41:21Z",
+   "completed_at": "2026-12-18T08:41:48Z",
+   "runner_id": 1000008909,
+   "runner_name": "GitHub Actions 1000008909",
+   "runner_group_id": 0,
+   "runner_group_name": "GitHub Actions",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "steps": [
+    {
+     "number": 1,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 2,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 3,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 4,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 5,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 6,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 7,
+     "status": "completed",
+     "conclusion": "failure"
+    },
+    {
+     "number": 8,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 14,
+     "status": "completed",
+     "conclusion": "skipped"
+    },
+    {
+     "number": 15,
+     "status": "completed",
+     "conclusion": "skipped"
+    },
+    {
+     "number": 16,
+     "status": "completed",
+     "conclusion": "success"
+    },
+    {
+     "number": 17,
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ]
+  }
+ ]
+}

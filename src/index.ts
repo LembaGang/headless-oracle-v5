@@ -6520,22 +6520,40 @@ const WATCHDOG_MAILPOLLER_URL = `https://api.github.com/repos/${WATCHDOG_MAILPOL
 // L-04 (R455): from about 13 to 18 Dec 2026 GitHub stopped every job of the
 // account's private repositories for billing, and /record named the stale
 // producers as failed steps for five days while each reader rediscovered the
-// cause by hand. When a stale producer's newest run failed and one of its
-// jobs carries GitHub's billing annotation, the step is named with state
-// blocked_on_billing instead: served under blocked_steps, not failed_steps,
-// and still mailed to the founder. Any other failure, or an answer that cannot
-// be read, leaves the step failed exactly as before (unknown is stale).
+// cause by hand. When a stale producer's newest run failed and every job in it
+// that was not skipped is a job GitHub never started (see
+// isNeverStartedJob), the step is named with state blocked_on_billing instead:
+// served under blocked_steps, not failed_steps, and still mailed to the
+// founder. Any other failure, or an answer that cannot be read, leaves the step
+// failed exactly as before (unknown is stale).
+//
+// L-04b (21 Dec 2026): the first version read GitHub's billing annotation from
+// the check-runs API, but the dispatch token is a fine-grained token, and
+// GitHub offers fine-grained tokens no Checks permission, so that read could
+// never succeed. The signal now comes from the Actions run and job details the
+// token's Actions permission already reads.
 const BLOCKED_ON_BILLING = 'blocked_on_billing';
-// GitHub's annotation, as the check-run annotations API returned it for every
-// blocked job on 16 Dec 2026 (CC_REPORT_2026-12-16_actions-failures.md):
-// "The job was not started because recent account payments have failed or your
-// spending limit needs to be increased. Please check the 'Billing & plans'
-// section in your settings". Matched on its fixed opening and a billing term,
-// so the variant for a locked account ("... due to a billing issue") counts too.
-export function isGithubBillingAnnotation(message: unknown): boolean {
-	return typeof message === 'string'
-		&& /^The job was not started because /.test(message)
-		&& /(account payments have failed|spending limit|billing)/i.test(message);
+// The longest a never-started job may take from start to completion. The jobs
+// GitHub stopped for billing on 16 Dec 2026 completed within 3 seconds; a job
+// that waited for a runner and then failed takes far longer.
+const BILLING_NOT_STARTED_MAX_SECONDS = 60;
+// The shape GitHub's jobs API gave every job it did not start for billing
+// (adw-platform run 49870965871, 16 Dec 2026, recorded in
+// test/fixtures/github-billing): concluded failure, no step ran, no runner was
+// ever assigned (runner_id 0 or null, runner_name empty or null), and it
+// completed within seconds. A job that ran has steps and a runner.
+export function isNeverStartedJob(job: unknown): boolean {
+	if (typeof job !== 'object' || job === null) return false;
+	const j = job as Record<string, unknown>;
+	if (j.status !== 'completed' || j.conclusion !== 'failure') return false;
+	if (!Array.isArray(j.steps) || j.steps.length !== 0) return false;
+	if (!(j.runner_id === null || j.runner_id === 0)) return false;
+	if (!(j.runner_name === null || j.runner_name === '')) return false;
+	const started = typeof j.started_at === 'string' ? Date.parse(j.started_at) : NaN;
+	const completed = typeof j.completed_at === 'string' ? Date.parse(j.completed_at) : NaN;
+	if (!Number.isFinite(started) || !Number.isFinite(completed)) return false;
+	const seconds = (completed - started) / 1000;
+	return seconds >= 0 && seconds <= BILLING_NOT_STARTED_MAX_SECONDS;
 }
 // The GitHub workflow behind each watched step. ho-radar's is public, so GitHub
 // does not bill it, but a locked account stops it too.
@@ -6544,16 +6562,14 @@ const WATCHDOG_PRODUCERS: Readonly<Record<string, { repo: string; workflow: stri
 	watchdog_radar:      { repo: 'LembaGang/ho-radar', workflow: 'radar.yml' },
 	watchdog_mailpoller: { repo: WATCHDOG_MAILPOLLER_REPO, workflow: WATCHDOG_MAILPOLLER_WORKFLOW },
 };
-// At most this many failed jobs of one run have their annotations read.
-const BILLING_MAX_JOBS = 3;
 
 export function blockedOnBillingSentence(repo: string, workflow: string): string {
-	return `Blocked on billing: GitHub Actions did not start the newest run of ${repo} ${workflow} because the GitHub account's billing needs attention (a failed payment or a spending limit), so this check is paused, not failed, until billing is fixed.`;
+	return `Blocked on billing: GitHub Actions did not start the newest run of ${repo} ${workflow} (no runner was assigned and no step ran, which is how GitHub stops jobs when the account's billing needs attention: a failed payment or a spending limit), so this check is paused, not failed, until billing is fixed.`;
 }
 
-// Reads the producer's newest run, its failed jobs, and their check-run
-// annotations. Returns the billing annotation's text, or null: no run, a run
-// that did not fail, no billing annotation, or anything unreadable.
+// Reads the producer's newest run and its jobs. Returns a short description of
+// the hold, or null: no run, a run that did not fail, any job that was not
+// skipped and is not a never-started job, or anything unreadable.
 export async function githubBillingHold(token: string, doFetch: HoFetch, repo: string, workflow: string): Promise<string | null> {
 	const get = async (url: string): Promise<unknown> => {
 		const res = await doFetch(url, {
@@ -6571,16 +6587,15 @@ export async function githubBillingHold(token: string, doFetch: HoFetch, repo: s
 	try {
 		const runs = await get(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=1`) as { workflow_runs?: Array<{ id?: unknown; status?: unknown; conclusion?: unknown }> };
 		const run = runs.workflow_runs?.[0];
-		if (!run || typeof run.id !== 'number' || run.status !== 'completed' || (run.conclusion !== 'failure' && run.conclusion !== 'startup_failure')) return null;
-		const jobs = await get(`https://api.github.com/repos/${repo}/actions/runs/${run.id}/jobs?per_page=30`) as { jobs?: Array<{ id?: unknown; conclusion?: unknown }> };
-		const failed = (jobs.jobs ?? []).filter((j) => typeof j.id === 'number' && j.conclusion === 'failure').slice(0, BILLING_MAX_JOBS);
-		for (const job of failed) {
-			const annotations = await get(`https://api.github.com/repos/${repo}/check-runs/${job.id}/annotations`);
-			if (!Array.isArray(annotations)) continue;
-			const hit = annotations.find((a: { message?: unknown }) => isGithubBillingAnnotation(a?.message)) as { message: string } | undefined;
-			if (hit) return hit.message;
-		}
-		return null;
+		// startup_failure is a workflow-file problem, never billing.
+		if (!run || typeof run.id !== 'number' || run.status !== 'completed' || run.conclusion !== 'failure') return null;
+		const jobs = await get(`https://api.github.com/repos/${repo}/actions/runs/${run.id}/jobs?per_page=30`) as { total_count?: unknown; jobs?: unknown };
+		if (!Array.isArray(jobs.jobs)) return null;
+		// Every job must be on this one page, so none that ran is missed.
+		if (typeof jobs.total_count !== 'number' || jobs.total_count !== jobs.jobs.length) return null;
+		const considered = (jobs.jobs as Array<Record<string, unknown>>).filter((j) => j?.conclusion !== 'skipped');
+		if (considered.length === 0 || !considered.every(isNeverStartedJob)) return null;
+		return `run ${run.id}: ${considered.length} job(s) not started (no runner, no steps)`;
 	} catch (err: unknown) {
 		console.error(JSON.stringify({ event: 'WATCHDOG_BILLING_UNREADABLE', repo, workflow, error: redactForLog(err instanceof Error ? err.message : 'unknown error') }));
 		return null;
@@ -6769,7 +6784,7 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 						to:      [FOUNDER_NOTIFICATION_EMAIL],
 						subject: f.blocked ? `Headless Oracle watchdog: ${f.step} blocked on billing` : `Headless Oracle watchdog: ${f.step} failed`,
 						text:    f.blocked
-							? `${f.message}\n\n${f.blocked.detail}\n\nGitHub's annotation on the newest run says the job was not started for billing: check Billing & plans in the GitHub account settings. Named under blocked_steps on https://headlessoracle.com/record, not as a failed step. It clears by itself on the first hourly run that finds the producer fresh. This mail is sent once when the step turns blocked, not on every run.`
+							? `${f.message}\n\n${f.blocked.detail}\n\nGitHub did not start the newest run's jobs (no runner, no steps), the way it stops jobs for billing: check Billing & plans in the GitHub account settings. Named under blocked_steps on https://headlessoracle.com/record, not as a failed step. It clears by itself on the first hourly run that finds the producer fresh. This mail is sent once when the step turns blocked, not on every run.`
 							: `${f.message}\n\nNamed as a failed step on https://headlessoracle.com/record. It clears by itself on the first hourly run that finds it fresh. This mail is sent once when the step turns failed, not on every run.`,
 					}),
 				});
@@ -19344,7 +19359,7 @@ export default {
 						radar_date:                     watchdog ? watchdog.radar_date : null,
 						radar_yesterday_summary:        watchdog ? watchdog.radar_yesterday_summary : null,
 						computed_at:                    watchdog ? watchdog.computed_at : null,
-						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run GitHub did not start for billing (its job annotation says so) is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
+						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run failed with every job never started (no runner assigned, no step run, done within 60 seconds), the way GitHub stops jobs for billing, is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
 					},
 					dispatcher: {
 						token_configured: !!env.GITHUB_DISPATCH_TOKEN,
