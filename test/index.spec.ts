@@ -21526,3 +21526,150 @@ describe('TrialCounter: the keyless trial is exact under bursts', () => {
 		});
 	});
 });
+
+// ─── 402 no-store and trial counter telemetry (2026-12-21) ───────────────────
+// Ryan Gillespie (Optitransfer) saw on 19 Dec that the trial-exhausted 402 sent
+// no Cache-Control while the receipts send no-store; every 402 now carries
+// no-store. The counter's timing and any commit or release that never lands are
+// now logged and counted instead of passing silently. TEST-NET-3 203.0.113.170 up.
+describe('402 no-store and trial counter telemetry', () => {
+	const today = () => new Date().toISOString().slice(0, 10);
+	const kvKey = async (ip: string) => `trial_usage:${today()}:${await sha256Hex(ip)}`;
+	const ask = (ip: string, mic = 'XNYS', path = '/v5/status') =>
+		fetchWorker(`${path}?mic=${mic}`, { headers: { 'CF-Connecting-IP': ip } });
+	// A TRIAL_COUNTER namespace whose stubs pass every call to the real counter
+	// except the ones `override` answers.
+	const wrapCounter = (override: (path: string) => Promise<Response> | null) => {
+		const savedNs = env.TRIAL_COUNTER;
+		(env as unknown as Record<string, unknown>).TRIAL_COUNTER = {
+			idFromName: (n: string) => savedNs.idFromName(n),
+			get: (id: DurableObjectId) => {
+				const real = savedNs.get(id);
+				return {
+					fetch: (input: string, init?: RequestInit) => override(new URL(input).pathname) ?? real.fetch(input, init),
+				};
+			},
+		};
+		return () => { (env as unknown as Record<string, unknown>).TRIAL_COUNTER = savedNs; };
+	};
+
+	it('C1: the trial-exhausted 402 carries Cache-Control: no-store, with its payment headers unchanged', async () => {
+		const ip = '203.0.113.170';
+		try {
+			await env.ORACLE_TELEMETRY.put(await kvKey(ip), '3', { expirationTtl: 25 * 3600 });
+			const r = await ask(ip);
+			expect(r.status).toBe(402);
+			expect(r.headers.get('Cache-Control')).toBe('no-store');
+			expect(r.headers.get('Payment-Required')).toBeTruthy();
+			expect(r.headers.get('X-Payment-Status')).toBe('no-header');
+			const body = await r.json() as Record<string, unknown>;
+			expect(body.error).toBe('TRIAL_EXHAUSTED');
+			expect(body.x402Version).toBe(1);
+		} finally {
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('C2: the no-trial x402 route and a rejected payment answer 402 with no-store too; a 404 gains no Cache-Control', async () => {
+		const r = await fetchWorker('/v5/status/x402?mic=XNYS', { headers: { 'CF-Connecting-IP': '203.0.113.171' } });
+		expect(r.status).toBe(402);
+		expect(r.headers.get('Cache-Control')).toBe('no-store');
+		await r.arrayBuffer();
+		const rejected = await fetchWorker('/v5/status?mic=XNYS', { headers: { 'CF-Connecting-IP': '203.0.113.172', 'X-Payment': 'not-a-payment' } });
+		expect(rejected.status).toBe(402);
+		expect(rejected.headers.get('Cache-Control')).toBe('no-store');
+		await rejected.arrayBuffer();
+		const nf = await fetchWorker('/no-such-route');
+		expect(nf.status).toBe(404);
+		expect(nf.headers.get('Cache-Control')).toBeNull();
+		await nf.arrayBuffer();
+	});
+
+	it('C3: every counter call logs one TRIAL_COUNTER_TIMING line with op, ms and ok', async () => {
+		const ip = '203.0.113.173';
+		const logSpy = vi.spyOn(console, 'log');
+		try {
+			const r = await ask(ip);
+			expect(r.status).toBe(200);
+			await r.arrayBuffer();
+			const lines = logSpy.mock.calls.map((c) => String(c[0])).filter((s) => s.includes('TRIAL_COUNTER_TIMING')).map((s) => JSON.parse(s) as Record<string, unknown>);
+			expect(lines.map((l) => l.op).sort()).toEqual(['commit', 'reserve']);
+			for (const l of lines) {
+				expect(typeof l.ms).toBe('number');
+				expect(l.ok).toBe(true);
+			}
+		} finally {
+			logSpy.mockRestore();
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+		}
+	});
+
+	it('C4: a reserve slower than 500 ms bumps trial_do_slow and still serves the trial', async () => {
+		const ip = '203.0.113.174';
+		const savedNs = env.TRIAL_COUNTER;
+		(env as unknown as Record<string, unknown>).TRIAL_COUNTER = {
+			idFromName: (n: string) => savedNs.idFromName(n),
+			get: (id: DurableObjectId) => {
+				const real = savedNs.get(id);
+				return {
+					fetch: async (input: string, init?: RequestInit) => {
+						if (new URL(input).pathname === '/reserve') await new Promise((res) => setTimeout(res, 650));
+						return real.fetch(input, init);
+					},
+				};
+			},
+		};
+		try {
+			await env.ORACLE_TELEMETRY.delete(`trial_do_slow:${today()}`);
+			const r = await ask(ip);
+			expect(r.status).toBe(200);
+			expect(r.headers.get('X-Trial-Remaining')).toBe('2');
+			await r.arrayBuffer();
+			expect(await env.ORACLE_TELEMETRY.get(`trial_do_slow:${today()}`)).toBe('1');
+		} finally {
+			(env as unknown as Record<string, unknown>).TRIAL_COUNTER = savedNs;
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+			await env.ORACLE_TELEMETRY.delete(`trial_do_slow:${today()}`);
+		}
+	});
+
+	it('C5: a commit that fails is logged and counted in trial_do_commit_error; the receipt is still served', async () => {
+		const ip = '203.0.113.175';
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const restore = wrapCounter((path) => path === '/commit' ? Promise.resolve(new Response('down (test)', { status: 500 })) : null);
+		try {
+			await env.ORACLE_TELEMETRY.delete(`trial_do_commit_error:${today()}`);
+			const r = await ask(ip);
+			expect(r.status).toBe(200);
+			await r.arrayBuffer();
+			expect(await env.ORACLE_TELEMETRY.get(`trial_do_commit_error:${today()}`)).toBe('1');
+			expect(errSpy.mock.calls.some((c) => String(c[0]).startsWith('TRIAL_COUNTER_COMMIT_FAILED'))).toBe(true);
+			// The KV record still moves on, as before this change.
+			expect(await env.ORACLE_TELEMETRY.get(await kvKey(ip))).toBe('1');
+		} finally {
+			restore();
+			errSpy.mockRestore();
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+			await env.ORACLE_TELEMETRY.delete(`trial_do_commit_error:${today()}`);
+		}
+	});
+
+	it('C6: a release that fails is logged and counted in trial_do_release_error', async () => {
+		const ip = '203.0.113.176';
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const restore = wrapCounter((path) => path === '/release' ? Promise.resolve(new Response('down (test)', { status: 500 })) : null);
+		try {
+			await env.ORACLE_TELEMETRY.delete(`trial_do_release_error:${today()}`);
+			const r = await ask(ip, 'XXXX');
+			expect(r.status).toBe(400);
+			await r.arrayBuffer();
+			expect(await env.ORACLE_TELEMETRY.get(`trial_do_release_error:${today()}`)).toBe('1');
+			expect(errSpy.mock.calls.some((c) => String(c[0]).startsWith('TRIAL_COUNTER_RELEASE_FAILED'))).toBe(true);
+		} finally {
+			restore();
+			errSpy.mockRestore();
+			await env.ORACLE_TELEMETRY.delete(await kvKey(ip));
+			await env.ORACLE_TELEMETRY.delete(`trial_do_release_error:${today()}`);
+		}
+	});
+});

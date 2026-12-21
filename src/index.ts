@@ -5572,17 +5572,28 @@ function incrementCreditsUsage(keyHash: string, env: Env, ctx: ExecutionContext,
 // One call to a TrialCounter instance. Throws on a non-2xx answer or after
 // TRIAL_COUNTER_TIMEOUT_MS; the gate treats either as "the counter is unavailable".
 const TRIAL_COUNTER_TIMEOUT_MS = 2000;
-async function trialCounterCall(stub: DurableObjectStub, path: string): Promise<Record<string, unknown>> {
+// A reserve slower than this bumps trial_do_slow:{date}. Every call also logs one
+// TRIAL_COUNTER_TIMING line (op, ms, ok), so a slow but working counter shows up
+// in the Worker logs instead of only as added latency.
+const TRIAL_COUNTER_SLOW_MS = 500;
+async function trialCounterCall(stub: DurableObjectStub, path: string, onTiming?: (ms: number, ok: boolean) => void): Promise<Record<string, unknown>> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new Error('TRIAL_COUNTER_TIMEOUT')), TRIAL_COUNTER_TIMEOUT_MS);
 	});
+	const started = Date.now();
+	let ok = false;
 	try {
 		const res = await Promise.race([stub.fetch(`https://trial-counter${path}`, { method: 'POST' }), timeout]);
 		if (!res.ok) throw new Error(`TRIAL_COUNTER_HTTP_${res.status}`);
-		return await res.json() as Record<string, unknown>;
+		const body = await res.json() as Record<string, unknown>;
+		ok = true;
+		return body;
 	} finally {
 		clearTimeout(timer);
+		const ms = Date.now() - started;
+		console.log(JSON.stringify({ event: 'TRIAL_COUNTER_TIMING', op: path.split('?')[0].replace(/^\//, ''), ms, ok }));
+		if (onTiming) { try { onTiming(ms, ok); } catch { /* telemetry only */ } }
 	}
 }
 
@@ -15768,9 +15779,13 @@ export default {
 			const llmsLink: Record<string, string> = status === 402
 				? { 'Link': '</v5/keys/instant>; rel="payment"; method="POST", </v5/why-not-free>; rel="payment", </llms.txt>; rel="llms-txt"', 'X-X402-Foundation': 'compatible' }
 				: { 'Link': '</llms.txt>; rel="llms-txt"' };
+			// A 402 is an answer to one caller at one moment (trial state, payment
+			// offer), so it is never stored by a cache, matching the receipts. A route
+			// that sets its own Cache-Control keeps it (extraHeaders come last).
+			const noStore402: Record<string, string> = status === 402 ? { 'Cache-Control': 'no-store' } : {};
 			return new Response(JSON.stringify(responseBody), {
 				status,
-				headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'X-Oracle-Version': 'v5', ...defaultRlHeaders, ...llmsLink, ...extraHeaders },
+				headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'X-Oracle-Version': 'v5', ...defaultRlHeaders, ...llmsLink, ...noStore402, ...extraHeaders },
 			});
 		};
 
@@ -16193,7 +16208,9 @@ export default {
 							let decision: Record<string, unknown> | null = null;
 							try {
 								trialStub = env.TRIAL_COUNTER.get(env.TRIAL_COUNTER.idFromName(`${trialDate}:${trialIpHash}`));
-								decision = await trialCounterCall(trialStub, `/reserve?limit=${FREE_TRIAL_DAILY_LIMIT}`);
+								decision = await trialCounterCall(trialStub, `/reserve?limit=${FREE_TRIAL_DAILY_LIMIT}`, (ms) => {
+									if (ms > TRIAL_COUNTER_SLOW_MS) incrementKvCounter(`trial_do_slow:${trialDate}`, env, ctx);
+								});
 							} catch (err: unknown) {
 								console.error(`TRIAL_COUNTER_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`);
 								incrementKvCounter(`trial_do_error:${trialDate}`, env, ctx);
@@ -16208,14 +16225,21 @@ export default {
 								const stub = trialStub;
 								trialGranted = true;
 								_trialRemaining = Number(decision.remaining);
+								// A release or commit that never lands is counted, not lost silently:
+								// trial_do_release_error:{date} / trial_do_commit_error:{date}.
 								_trialRelease = () => trialCounterCall(stub, '/release').then(() => {}, (err: unknown) => {
 									console.error(`TRIAL_COUNTER_RELEASE_FAILED: ${err instanceof Error ? err.message : String(err)}`);
+									incrementKvCounter(`trial_do_release_error:${trialDate}`, env, ctx);
 								});
 								// Called only by a route that serves a signed 200.
 								_trialCommit = () => {
 									_trialRelease = null;
 									const p = trialCounterCall(stub, '/commit')
-										.then((r) => Number(r.served), () => trialCount + 1)
+										.then((r) => Number(r.served), (err: unknown) => {
+											console.error(`TRIAL_COUNTER_COMMIT_FAILED: ${err instanceof Error ? err.message : String(err)}`);
+											incrementKvCounter(`trial_do_commit_error:${trialDate}`, env, ctx);
+											return trialCount + 1;
+										})
 										.then((served) => putServed(Number.isFinite(served) ? served : trialCount + 1));
 									if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(p);
 								};
