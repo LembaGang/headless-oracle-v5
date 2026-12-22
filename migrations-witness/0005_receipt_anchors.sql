@@ -1,7 +1,7 @@
 -- Migration 0005 (chirindo_witness) — receipt batches tied to Bitcoin (witness spec v0.7)
 --
 -- Every ten minutes the witness puts the receipts that have no batch yet, at
--- most 250, into one RFC 6962 tree, signs a statement about its root and
+-- most 100, into one RFC 6962 tree, signs a statement about its root and
 -- timestamps the statement's SHA-256 with OpenTimestamps (witness-log/1,
 -- section 4).
 --
