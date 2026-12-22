@@ -20370,7 +20370,8 @@ describe('H3a: agent-facing surfaces lead with Chirindo', () => {
 	it('(c) /v5/pricing lists the free Witness pool and both Evidence plans with their numbers', async () => {
 		const body = await fetchJSON('/v5/pricing') as { tiers: Array<Record<string, unknown>> };
 		const byId = new Map(body.tiers.map((t) => [t.id as string, t]));
-		expect(byId.get('witness_free')).toMatchObject({ plan: null, price_usd: 0, interval: null, checkpoints_per_day: 2000, introductory_until: null });
+		// CHANGED (0.7, per-key allowance): 1,000 per log key, was 2,000 shared.
+		expect(byId.get('witness_free')).toMatchObject({ plan: null, price_usd: 0, interval: null, checkpoints_per_day: 1000, safety_limit_per_day: 5000, introductory_until: null });
 		expect(String(byId.get('witness_free')!.provision)).toContain('https://api.headlessoracle.com/v1/witness/checkpoints');
 		expect(byId.get('evidence_starter')).toMatchObject({ plan: 'custody_90d', price_usd: 49, interval: 'month', checkpoints_per_day: 1000, introductory_until: '2026-12-31' });
 		expect(byId.get('evidence')).toMatchObject({ plan: 'custody_1y', price_usd: 199, interval: 'month', checkpoints_per_day: 3000, introductory_until: '2026-12-31' });
@@ -20821,7 +20822,8 @@ describe('H4a: agent front door', () => {
 		const res = await postMcpJSON({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_payment_options', arguments: {} } });
 		const text = ((res.result as { content: Array<{ text: string }> }).content[0]).text;
 		const opts = JSON.parse(text) as { chirindo_witness: { free_pool: Record<string, unknown>; plans: Array<Record<string, unknown>>; checkout: Record<string, unknown> } };
-		expect(opts.chirindo_witness.free_pool.checkpoints_per_utc_day).toBe(2000);
+		// CHANGED (0.7, per-key allowance): 1,000 per log key, was 2,000 shared.
+		expect(opts.chirindo_witness.free_pool).toMatchObject({ checkpoints_per_utc_day: 1000, counted_per: 'log key (kid)', safety_limit: { checkpoints_per_utc_day: 5000 } });
 		expect(opts.chirindo_witness.plans.map((p) => [p.plan, p.amount_usd, p.checkpoints_per_utc_day])).toEqual([['custody_90d', '49.00', 1000], ['custody_1y', '199.00', 3000]]);
 		expect(opts.chirindo_witness.checkout.url).toBe('https://headlessoracle.com/v5/checkout');
 	});

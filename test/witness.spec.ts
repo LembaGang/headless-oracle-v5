@@ -481,8 +481,9 @@ describe('witness: fail closed when the store is unavailable', () => {
 
 	it('one row below the cap a new checkpoint is still stored', async () => {
 		const id = await makeIdentity();
-		// CHANGED (H1b B4): the cap reads witness_usage; 1,999 counted today.
-		await setUsage('anon', 1999);
+		// CHANGED (H1b B4): the cap reads witness_usage; 4,999 counted today.
+		// CHANGED (0.7, per-key allowance): the limit over all anonymous callers is 5,000, was 2,000.
+		await setUsage('anon', 4999);
 		expect((await post(bodyFor(await makeCheckpoint(id), jwkFor(id)))).status).toBe(201);
 		expect((await post(bodyFor(await makeCheckpoint(id, { count: 2 }), jwkFor(id)))).status).toBe(503);
 	});
@@ -493,9 +494,10 @@ describe('witness: fail closed when the store is unavailable', () => {
 		const first = await postCheckpoint(id, firstCp);
 		expect(first.status).toBe(201);
 		// One stored today (counted). CHANGED (H1b B4): the counter is set to
-		// the 2,000 cap instead of seeding 1,999 rows.
+		// the cap instead of seeding rows.
+		// CHANGED (0.7, per-key allowance): the limit over all anonymous callers is 5,000, was 2,000.
 		expect(await usage('anon')).toBe(1);
-		await setUsage('anon', 2000);
+		await setUsage('anon', 5000);
 		const blocked = await post(bodyFor(await makeCheckpoint(id, { count: 2 }), jwkFor(id)));
 		expect(blocked.status).toBe(503);
 		// CHANGED (H4a): the cap's 503 adds an upgrade object; status and error unchanged.
@@ -508,8 +510,9 @@ describe('witness: fail closed when the store is unavailable', () => {
 	// W3 HIGH: received_at and the cap's day were taken at request start. A client
 	// that held its body open stored an old received_at under the newest rowid,
 	// and the max(rowid) day count then saw about one row, resetting the cap.
-	// CHANGED (H1b B4): the count is witness_usage, so 1,999 is set on the
-	// counter while the body is held, not seeded as rows.
+	// CHANGED (H1b B4): the count is witness_usage, so one below the cap is set on
+	// the counter while the body is held, not seeded as rows.
+	// CHANGED (0.7, per-key allowance): the limit over all anonymous callers is 5,000, was 2,000.
 	it('a POST whose body is held open stores a received_at taken after the body arrived, and the cap still holds', async () => {
 		const id = await makeIdentity();
 		const bytes = new TextEncoder().encode(bodyFor(await makeCheckpoint(id, { count: 1 }), jwkFor(id)));
@@ -518,10 +521,10 @@ describe('witness: fail closed when the store is unavailable', () => {
 		ctl.enqueue(bytes.slice(0, 10));
 		const held = call(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: stream });
 
-		// While the body is held, 1,999 rows are counted for the day.
+		// While the body is held, 4,999 rows are counted for the day.
 		await new Promise((r) => setTimeout(r, 25));
 		const seededAt = new Date().toISOString();
-		await setUsage('anon', 1999);
+		await setUsage('anon', 4999);
 		await new Promise((r) => setTimeout(r, 5));
 		ctl.enqueue(bytes.slice(10));
 		ctl.close();
@@ -534,7 +537,7 @@ describe('witness: fail closed when the store is unavailable', () => {
 		expect(row?.received_at).toBe(receipt.received_at);
 		expect(await receiptVerifies(receipt)).toBe(true);
 
-		// 2,000 rows today: the next new checkpoint is refused.
+		// 5,000 rows today: the next new checkpoint is refused.
 		const next = await post(bodyFor(await makeCheckpoint(id, { count: 2 }), jwkFor(id)));
 		expect(next.status).toBe(503);
 		// CHANGED (H4a): the cap's 503 adds an upgrade object; status and error unchanged.
@@ -785,7 +788,9 @@ describe('witness: GET /v1/witness/spec', () => {
 		expect(doc.receipt.signing).toBe('All fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. For a flat object whose values are all strings these bytes are identical to RFC 8785 JCS, so a verifier may use either.');
 		expect(doc.honest_limits.does_not_detect.length).toBe(5);
 		expect(doc.version).toBe('witness-spec/0.7');
-		expect(doc.submit.daily_cap).toMatch(/^Best effort: concurrent requests can exceed it slightly\. Once 2,000 \(a launch limit/);
+		// CHANGED (0.7, per-key allowance): was "Once 2,000 (a launch limit".
+		expect(doc.submit.daily_cap).toContain('each kid can store 1,000 new checkpoints per UTC day');
+		expect(doc.submit.daily_cap).toContain('The safety limit is 5,000 new checkpoints per UTC day over all anonymous callers together (a launch limit).');
 		expect(doc.query.query_sql).toContain('(count, last_entry_hash) > (?, ?)');
 		expect(doc.honest_limits.storage_ceiling).toBe('The witness store is a database with a fixed size ceiling and rows are never deleted. If it fills, new checkpoints are refused with 503 until capacity is added; checkpoints already stored stay readable.');
 		expect(text).not.toContain('signPayload');
@@ -855,12 +860,13 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 
 	it('the anonymous cap reached: an anonymous POST is 503, an account POST is still stored', async () => {
 		const k = await putKey('2', { plan: 'evidence', status: 'active' });
-		await setUsage('anon', 2000);
+		// CHANGED (0.7, per-key allowance): the limit over all anonymous callers is 5,000, was 2,000.
+		await setUsage('anon', 5000);
 		const anon = await post((await newBody()).body);
 		expect(anon.status).toBe(503);
 		expect(await anon.json()).toMatchObject({ error: 'witness_unavailable' });
 		expect((await post((await newBody()).body, k.auth)).status).toBe(201);
-		expect(await usage('anon')).toBe(2001);
+		expect(await usage('anon')).toBe(5001);
 	});
 
 	it('the account quota reached: 429 quota_exceeded with Retry-After to 00:00 UTC; nothing stored; the next refusal does not touch D1', async () => {
@@ -1109,7 +1115,8 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 	});
 
 	it('H4a: the anonymous cap reached keeps 503 witness_unavailable and adds the upgrade object', async () => {
-		await setUsage('anon', 2000);
+		// CHANGED (0.7, per-key allowance): the limit over all anonymous callers is 5,000, was 2,000.
+		await setUsage('anon', 5000);
 		const res = await post((await newBody()).body);
 		expect(res.status).toBe(503);
 		const body = await res.json() as { error: string; upgrade: Record<string, unknown> };
@@ -1140,6 +1147,166 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 		expect(spec.submit.upgrade).toContain('custody_90d and custody_1y');
 		expect(spec.submit.responses['503']).toContain('also carries upgrade');
 		expect(spec.submit.responses['429']).toContain('"upgrade"');
+	});
+});
+
+// ─── Free use is counted per log key (0.7) ───────────────────────────────────
+describe('witness: each anonymous log key has its own free allowance, under one safety limit', () => {
+	const V06 = { 'Witness-Spec': '0.6' };
+	async function send(id: Identity, count: number, headers: Record<string, string> = {}, e?: Record<string, unknown>) {
+		return post(bodyFor(await makeCheckpoint(id, { count }), jwkFor(id)), headers, e);
+	}
+	async function rowCount(): Promise<number> {
+		return (await env.WITNESS_DB!.prepare('SELECT count(*) AS c FROM witness_checkpoints').first<{ c: number }>())!.c;
+	}
+	// WITNESS_DB with every statement's rows_written summed, so a request's cost
+	// is what D1 reports for it.
+	function meteredEnv() {
+		const seen = { written: 0, byStatement: [] as [string, number][] };
+		const real = env.WITNESS_DB!;
+		const wrap = (sql: string, stmt: D1PreparedStatement): unknown => {
+			const note = (r: D1Result) => { seen.written += r.meta.rows_written; if (r.meta.rows_written > 0) seen.byStatement.push([sql.trim().slice(0, 40), r.meta.rows_written]); return r; };
+			return {
+				bind: (...a: unknown[]) => wrap(sql, stmt.bind(...a)),
+				all: async () => note(await stmt.all()),
+				run: async () => note(await stmt.run()),
+				first: async () => note(await stmt.all()).results[0] ?? null,
+			};
+		};
+		return { seen, env: { ...testEnv, WITNESS_DB: { prepare: (sql: string) => wrap(sql, real.prepare(sql)) } } };
+	}
+
+	it('the 1,000th checkpoint of a key is stored, its next is 429 quota_exceeded, and another key is still stored', async () => {
+		const busy = await makeIdentity();
+		await setUsage(`key:${busy.kid}`, 999);
+		expect((await send(busy, 1)).status).toBe(201);
+		expect(await usage(`key:${busy.kid}`)).toBe(1000);
+		const res = await send(busy, 2);
+		expect(res.status).toBe(429);
+		const body = await res.json() as Record<string, unknown>;
+		expect(body.error).toBe('quota_exceeded');
+		expect(body.message).toBe("This log key's free allowance of 1,000 new checkpoints per UTC day is used. It resets at 00:00 UTC.");
+		expect(body.upgrade).toMatchObject({ plans: [{ plan: 'custody_90d' }, { plan: 'custody_1y' }] });
+		const now = new Date();
+		const toMidnight = (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000;
+		expect(Math.abs(Number(res.headers.get('Retry-After')) - toMidnight)).toBeLessThanOrEqual(5);
+		expect(body.retry_after_seconds).toBe(Number(res.headers.get('Retry-After')));
+		expect(await rowCount()).toBe(1);
+
+		const other = await makeIdentity();
+		expect((await send(other, 1)).status).toBe(201);
+		expect(await usage(`key:${other.kid}`)).toBe(1);
+	});
+
+	it('a key over its allowance adds nothing to the count over all anonymous callers, in this isolate or a new one', async () => {
+		const busy = await makeIdentity();
+		await setUsage(`key:${busy.kid}`, 1000);
+		await setUsage('anon', 7);
+		expect((await send(busy, 1)).status).toBe(429);
+		clearWitnessSchemaCache(); // a new isolate remembers nothing
+		expect((await send(busy, 2)).status).toBe(429);
+		expect(await usage('anon')).toBe(7);
+		// Control: a key under its allowance is counted in both.
+		const other = await makeIdentity();
+		expect((await send(other, 1)).status).toBe(201);
+		expect(await usage('anon')).toBe(8);
+	});
+
+	it('the safety limit is 503 for a key with allowance left, and logs WITNESS_DAILY_CAP_REACHED', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await setUsage('anon', 4999);
+			const id = await makeIdentity();
+			expect((await send(id, 1)).status).toBe(201);
+			expect(log.mock.calls.flat().join('\n')).not.toContain('WITNESS_DAILY_CAP_REACHED');
+			const res = await send(id, 2);
+			expect(res.status).toBe(503);
+			expect(await res.json()).toMatchObject({ error: 'witness_unavailable', upgrade: { plans: [{ plan: 'custody_90d' }, { plan: 'custody_1y' }] } });
+			expect(log.mock.calls.flat().join('\n')).toContain(`WITNESS_DAILY_CAP_REACHED day=${new Date().toISOString().slice(0, 10)}`);
+			expect(await rowCount()).toBe(1);
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it('a repeat is 200 with the stored receipt over either limit, and is counted in neither', async () => {
+		const id = await makeIdentity();
+		const cp = await makeCheckpoint(id);
+		const first = await postCheckpoint(id, cp);
+		expect(first.status).toBe(201);
+		for (const [pool, n] of [[`key:${id.kid}`, 1000], ['anon', 5000]] as const) {
+			await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
+			clearWitnessSchemaCache();
+			await setUsage(pool, n);
+			// The limit really is reached: a new checkpoint is refused.
+			expect((await send(id, 2)).status).toBe(pool === 'anon' ? 503 : 429);
+			const at = await usage(pool);
+			const repeat = await postCheckpoint(id, cp);
+			expect(repeat).toEqual({ status: 200, body: first.body });
+			expect(await usage(pool)).toBe(at);
+		}
+	});
+
+	it('a refusal is cheap: once an isolate knows a limit is reached it writes nothing to D1, for a key it has never seen too', async () => {
+		const m = meteredEnv();
+		const busy = await makeIdentity();
+		await setUsage(`key:${busy.kid}`, 1000);
+		expect((await send(busy, 1, {}, m.env)).status).toBe(429);
+		expect(m.seen.written).toBe(1);
+		expect((await send(busy, 2, {}, m.env)).status).toBe(429);
+		expect(m.seen.written).toBe(1);
+
+		await setUsage('anon', 5000);
+		expect((await send(await makeIdentity(), 1, {}, m.env)).status).toBe(503);
+		const after = m.seen.written;
+		expect(after).toBeGreaterThan(1);
+		expect((await send(await makeIdentity(), 1, {}, m.env)).status).toBe(503);
+		expect(m.seen.written).toBe(after);
+	});
+
+	// The arithmetic beside WITNESS_DAILY_CAP rests on this number.
+	it('a new anonymous checkpoint writes 7 rows, or 8 when it is the key\'s first of the day', async () => {
+		const id = await makeIdentity();
+		expect((await send(await makeIdentity(), 1)).status).toBe(201); // the day's anon row exists
+		const first = meteredEnv();
+		expect((await send(id, 1, {}, first.env)).status).toBe(201);
+		const next = meteredEnv();
+		expect((await send(id, 2, {}, next.env)).status).toBe(201);
+		console.log(`WITNESS_ANON_POST_COST first=${JSON.stringify(first.seen)} next=${JSON.stringify(next.seen)}`);
+		expect([first.seen.written, next.seen.written]).toEqual([8, 7]);
+	});
+
+	it('with Witness-Spec: 0.6 a key over its allowance gets the 402 challenge, not the 429, and the shared count is untouched', async () => {
+		const id = await makeIdentity();
+		await setUsage(`key:${id.kid}`, 1000);
+		const res = await send(id, 1, V06);
+		expect(res.status).toBe(402);
+		const body = await res.json() as { error: string; message: string; accepts: { maxAmountRequired: string }[] };
+		expect(body.error).toBe('payment_required');
+		expect(body.message).toContain("This log key's free allowance of 1,000 new checkpoints per UTC day is used.");
+		expect(body.accepts.map((a) => a.maxAmountRequired)).toEqual(['1000']);
+		expect(await usage('anon')).toBeNull();
+	});
+
+	it('every served text that names a free limit says it is per log key and names the safety limit; none speaks of a shared pool', async () => {
+		const mcp = async (method: string) => {
+			const res = await call('/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }) });
+			return res.text();
+		};
+		const get = async (path: string) => { const res = await call(path); expect(res.status, path).toBe(200); return res.text(); };
+		const surfaces: Record<string, string> = {
+			spec: await get('/v1/witness/spec'), pricing: await get('/v5/pricing'), openapi: await get('/openapi.json'),
+			llms: await get('/llms.txt'), llmsFull: await get('/llms-full.txt'), agent: await get('/.well-known/agent.json'), tools: await mcp('tools/list'),
+		};
+		for (const [name, text] of Object.entries(surfaces)) {
+			expect(text, name).toMatch(/1,000 (free )?new checkpoints/);
+			expect(text, name).toContain('5,000');
+			expect(text, name).toMatch(/log key/);
+			expect(text, name).not.toMatch(/shared (anonymous )?pool|anonymous pool|free pool|anonymous daily cap|shared by every anonymous/i);
+			expect(text, name).not.toContain('2,000 new');
+		}
+		const tiers = (JSON.parse(surfaces.pricing) as { tiers: Record<string, unknown>[] }).tiers;
+		expect(tiers.find((t) => t.id === 'witness_free')).toMatchObject({ checkpoints_per_day: 1000, counted_per: 'log key (kid)', safety_limit_per_day: 5000 });
 	});
 });
 

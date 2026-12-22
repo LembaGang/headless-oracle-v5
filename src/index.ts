@@ -5047,14 +5047,19 @@ function buildPaymentOptions(): Record<string, unknown> {
 		},
 		agent_native_path: 'No key, no signup. Send X-Payment with any request OR POST /v5/sandbox with X-Payment to get 10 credits instantly.',
 		// H4a: Chirindo Witness, the product the agent surfaces lead with. The free
-		// anonymous pool, then the two Evidence plans and the exact checkout call.
+		// allowance, then the two Evidence plans and the exact checkout call.
 		chirindo_witness: {
 			spec:      WITNESS_SPEC_URL,
 			free_pool: {
-				checkpoints_per_utc_day: WITNESS_DAILY_CAP,
-				shared_by:               'every anonymous caller',
-				how:                     `POST ${WITNESS_SUBMIT_URL} with no key`,
-				when_used_up:            '503 witness_unavailable until 00:00 UTC, with an upgrade object',
+				checkpoints_per_utc_day: WITNESS_KEY_DAILY_FREE,
+				counted_per:             'log key (kid)',
+				how:                     `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
+				when_used_up:            '429 quota_exceeded until 00:00 UTC, with Retry-After and an upgrade object',
+				safety_limit: {
+					checkpoints_per_utc_day: WITNESS_DAILY_CAP,
+					counted_over:            'all anonymous callers together',
+					when_reached:            '503 witness_unavailable until 00:00 UTC, with an upgrade object',
+				},
 			},
 			...witnessUpgrade(),
 		},
@@ -5884,12 +5889,26 @@ const WITNESS_RATE_LIMIT_PER_MIN  = 60;
 // match the WITNESS_ACCT_RL block in wrangler.toml.
 const WITNESS_ACCT_RATE_LIMIT_PER_MIN = 600;
 const WITNESS_KEY_HEADER          = /^Bearer ho_live_[0-9a-f]{64}$/;
-// A launch limit while the account is on the Workers Free plan (D1 Free: 100,000
-// rows written per day across the account, 500 MB per database; one witness
-// insert writes about 4 rows and 1.6 KB, and its batch 1 row more). Raise it
-// here after a plan upgrade; every served mention of the cap derives from this
-// constant.
-const WITNESS_DAILY_CAP           = 2_000;
+// Free use: new anonymous checkpoints per log key (kid) per UTC day, so one busy
+// caller cannot use up another's. A key costs nothing to make, so this shares the
+// service out between honest callers; it does not stop somebody who makes many.
+const WITNESS_KEY_DAILY_FREE      = 1_000;
+// The safety limit over all anonymous callers together, so that they cannot use up
+// the rows the Workers Free plan allows (D1 Free: 100,000 written per day across
+// the account). Rows written by one new anonymous checkpoint, as D1 counts them
+// (measured in test/witness.spec.ts and test/witness_anchor.spec.ts):
+//   witness_checkpoints  5  the row and its 4 full indexes
+//   witness_usage        2  key:<kid> and anon; 1 more on a key's first of the day
+//   witness_anchor_leaves 1 written later, by its batch
+// So 5,000 write 40,000, plus at most 5,000 if every one is a new key's first,
+// plus at most 384 batches x 6 = 2,304: under 47,400, less than half the day's
+// rows. The rest is for the Evidence accounts (7 rows a checkpoint with its leaf:
+// 21,000 for one at the top quota), paid checkpoints and the halt archive.
+// Storage runs out before rows do: at about 1.6 KB a checkpoint, 5,000 a day is
+// 8 MB a day, and D1 Free holds 500 MB per database, about 60 such days.
+// Raise it here after a plan upgrade; every served mention of either limit
+// derives from these two constants.
+const WITNESS_DAILY_CAP           = 5_000;
 const WITNESS_PAGE_SIZE           = 500;
 const WITNESS_RECEIPT_TYPE        = 'witness.checkpoint/1';
 // B-445 T3: the payment attestation, a second signed object (see paid_lane.attestation).
@@ -5923,7 +5942,8 @@ const WITNESS_ANCHOR_MINUTE        = 3;
 const WITNESS_ANCHOR_UPKEEP_MINUTE = 43;
 // Receipts per batch, and batches per run while a full batch is waiting: one
 // party's 2,000 receipts then hold up another's for 8 runs, not 21. The hourly
-// upkeep run makes one. Workers Free gives an invocation 10 ms of CPU. Timed in
+// upkeep run makes one, so an hour makes 16, and WITNESS_DAILY_CAP receipts sent
+// all at once would take about three hours. Workers Free gives an invocation 10 ms of CPU. Timed in
 // Node 22 on 2026-12-22 (parse, hash, sign): 2 ms for one batch and 6 ms for
 // three in a warm process, 36 to 41 and 46 to 48 ms on the first run of a new
 // one, nearly all of it compiling and the first signature. Each batch is stored
@@ -5953,8 +5973,9 @@ const WITNESS_ANCHOR_LOOKBACK_MS = 15 * 60_000;
 const WITNESS_ANCHORS_PAGE_SIZE  = 100;
 const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
 
-// One counter row per (UTC day, pool), pool being 'anon' or an account_id.
-// Run only when a POST is about to store a new row; it returns the count
+// One counter row per (UTC day, pool), pool being an account_id, or for an
+// anonymous POST 'key:<kid>' and then 'anon', the count over all of them. Run
+// only when a POST is about to store a new row; it returns the count
 // including this one. A primary-key upsert: it reads one row however large n
 // is. A counted request that then fails before its insert leaves the count one
 // high, which errs toward refusing.
@@ -6204,7 +6225,7 @@ const WITNESS_SPEC_DOC = {
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
-		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. The request header stays Witness-Spec: 0.6; receipts and every existing request and response are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge. The request header stays Witness-Spec: 0.6; receipts and every other existing request and response are unchanged.',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6235,19 +6256,19 @@ const WITNESS_SPEC_DOC = {
 			'200': 'The identity was already stored; the body is the stored receipt. Its checkpoint_ts and checkpoint_sha256 may differ from the request when the same head was checkpointed twice.',
 			'400': 'A check failed; error names it.',
 			'401': '{ "error": "invalid_key" }: an Authorization header was sent and is malformed or names no key.',
-			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the anonymous pool is used up, or the payment sent was not accepted.',
+			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the log key\'s free allowance is used up, the safety limit is reached (see daily_cap), or the payment sent was not accepted.',
 			'403': '{ "error": "witness_plan_required" }: the key is not an Evidence plan key.',
-			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or, for an account, { "error": "quota_exceeded", "upgrade": {...} } with Retry-After set to the seconds until 00:00 UTC.',
-			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the anonymous daily cap is reached. When the cap is the reason, the body also carries upgrade (see upgrade). No receipt is ever returned for a checkpoint that was not stored.',
+			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After set to the seconds until 00:00 UTC: with no Authorization header, the log key (kid) has used its free allowance (see daily_cap); with one, the account has used its quota (see accounts).',
+			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the safety limit over all anonymous callers is reached (see daily_cap). When that limit is the reason, the body also carries upgrade (see upgrade). No receipt is ever returned for a checkpoint that was not stored.',
 		},
 		paid_lane: {
-			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the POST behaves exactly as under witness-spec/0.5 and is never asked to pay.',
+			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the paid lane does not apply and the POST is never asked to pay for a checkpoint; over a limit it gets the 429 or 503 listed in responses.',
 			price:  'Per checkpoint, in USDC on Base: the checkpoint resource in x402.resources at https://headlessoracle.com/v5/pricing. Every 402 challenge carries the same amount.',
 			cases: [
-				'With an x402 payment (Payment-Signature for x402 v2, X-Payment for v1): the payment is verified at the checkpoint price, the checkpoint is stored with its payment, and only then is the payment settled, whatever the state of the anonymous pool; the row is not counted in that pool. The 201 carries Payment-Response (v2) or X-Payment-Response (v1) when the settlement succeeded. If the settlement fails after the row is stored, the receipt is still returned and payment.settlement is "failed": the checkpoint is not charged. A payment that is not accepted gets 402 payment_required with x402_error and the challenge, and nothing is stored.',
+				'With an x402 payment (Payment-Signature for x402 v2, X-Payment for v1): the payment is verified at the checkpoint price, the checkpoint is stored with its payment, and only then is the payment settled, whatever is left of the free limits in daily_cap; the row counts against neither. The 201 carries Payment-Response (v2) or X-Payment-Response (v1) when the settlement succeeded. If the settlement fails after the row is stored, the receipt is still returned and payment.settlement is "failed": the checkpoint is not charged. A payment that is not accepted gets 402 payment_required with x402_error and the challenge, and nothing is stored.',
 				'A direct on-chain payment (X-Payment as JSON with txHash) is already settled when it arrives. If its checkpoint cannot then be stored, the 503 leaves a record of the transaction for reconciliation, and a retry of the same checkpoint with the same transaction is accepted without a second payment; the same transaction is refused for any other checkpoint.',
-				'With no payment and the anonymous pool available: stored free, exactly as under 0.5.',
-				'With no payment and the anonymous pool used up: 402 payment_required carrying the x402 challenge (body x402Version 1 with accepts; headers Payment-Required for x402 v2 and X-Payment-Amount), plus upgrade, in place of the 503.',
+				'With no payment and neither free limit reached: stored free.',
+				'With no payment and the log key\'s free allowance used up, or the safety limit reached: 402 payment_required carrying the x402 challenge (body x402Version 1 with accepts; headers Payment-Required for x402 v2 and X-Payment-Amount), plus upgrade, in place of the 429 or the 503.',
 			],
 			repeat: 'A repeat POST of an already-stored checkpoint returns 200 with the stored receipt before any payment is verified, so it is never charged.',
 			payment_member: 'A 201 or 200 for a paid checkpoint, answered to a request that sent Witness-Spec: 0.6, carries an unsigned member payment beside the receipt fields: { resource, amount_units, amount_usdc, network, transaction, path ("cdp_facilitator" or "direct_onchain"), settlement ("settled", "failed" or "pending"), checkpoint_id, settlement_error? }. Deprecated since 0.6.1 in favour of payment_attestation, which is signed; kept for this version as a convenience. It is not one of receipt.fields and is not signed: verify over receipt.fields only. Free and keyed checkpoints, and any response to a request without the 0.6 header, carry no payment member. GET /v1/witness/checkpoints lists receipts without it.',
@@ -6278,27 +6299,27 @@ const WITNESS_SPEC_DOC = {
 			alarms: 'GET https://headlessoracle.com/v5/metrics/public carries witness_payments: { pending_over_1h, unstored_unconsumed, computed_at }, counted by the hourly payment sweep (null before its first run). pending_over_1h counts paid checkpoints still pending after an hour; unstored_unconsumed counts direct on-chain payments whose checkpoint was not stored and has not been stored by a retry. While either is above 0 the newest daily record at https://api.headlessoracle.com/record names the failed step witness_payments.',
 			checks: 'The checks above run first: a request that fails one is refused with its 4xx and no payment is verified.',
 		},
-		upgrade: 'Sent with 503 witness_unavailable when the anonymous daily cap is reached, and with 429 quota_exceeded: { plans: [{ plan, name, amount_usd, currency, billing, checkpoints_per_utc_day }] for custody_90d and custody_1y, checkout: { method, url, headers, body, then }, pricing }. checkout is the exact request that starts a purchase; nothing is bought without a person paying at the returned url.',
+		upgrade: 'Sent with 429 quota_exceeded, and with 503 witness_unavailable when the safety limit over all anonymous callers is reached: { plans: [{ plan, name, amount_usd, currency, billing, checkpoints_per_utc_day }] for custody_90d and custody_1y, checkout: { method, url, headers, body, then }, pricing }. checkout is the exact request that starts a purchase; nothing is bought without a person paying at the returned url.',
 		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag.',
 		append_only: 'Rows are never deleted, and no checkpoint or receipt field is ever updated. The one exception is a paid row\'s unsigned payment record, written once more when its settlement finishes (from "pending" to "settled" or "failed").',
 		rate_limit: `Best effort (counted per Cloudflare location, so it can over-admit): about 60 requests per minute per client address, applied separately to POST and to GET of checkpoints, taken from CF-Connecting-IP only (not X-Original-IP): an IPv4 address as is, an IPv6 address by its /64 prefix. A request without CF-Connecting-IP is counted under the single key "none". Requests with an Authorization header are limited instead at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address (counted before the body is read) and about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per account (after the key is checked), and carry X-RateLimit-Limit: ${WITNESS_ACCT_RATE_LIMIT_PER_MIN}. Fails open on a limiter error.`,
-		daily_cap: `Best effort: concurrent requests can exceed it slightly. Once ${formatCallsGrouped(WITNESS_DAILY_CAP)} (a launch limit; raised later) new anonymous witness rows have been stored in the current UTC day, an anonymous POST that would store a new row returns 503 witness_unavailable for the rest of that day. A POST with an Evidence plan key counts against that key's own quota instead (see accounts). The cap counts and blocks new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt.`,
+		daily_cap: `Free use is counted per log key: with no Authorization header, each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. After that, an anonymous POST under that kid that would store a new row returns 429 quota_exceeded until 00:00 UTC, with Retry-After and upgrade, and is not counted towards the safety limit. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). Once it is reached, an anonymous POST that would store a new row returns 503 witness_unavailable until 00:00 UTC, with upgrade, even if its kid has allowance left. Under the paid lane both answers are the 402 challenge instead (see paid_lane). Both limits are best effort: concurrent requests can exceed them slightly. Both count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota instead (see accounts), and a paid checkpoint counts against neither.`,
 		accounts: {
-			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and shares the anonymous daily cap.',
+			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and counts against the free allowance of its log key and the safety limit (see daily_cap).',
 			quotas: {
 				evidence_starter: `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day.`,
 				evidence:         `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day.`,
 			},
 			quota_rule: 'Only a POST that stores a new row counts; a repeat POST of an already-stored checkpoint is free. Best effort: concurrent requests can exceed a quota slightly. Over the quota a POST that would store a new row returns 429 quota_exceeded, with Retry-After set to the seconds until 00:00 UTC.',
-			anonymous_cap: 'Account rows do not count against the anonymous daily cap, and that cap being reached does not block an account.',
+			anonymous_cap: 'Account rows do not count against a log key\'s free allowance or the safety limit over anonymous callers, and neither of those being reached blocks an account.',
 			errors: {
-				'401': 'invalid_key: the header is not Bearer ho_live_ followed by 64 lowercase hex characters, or names no key. Never answered from the anonymous pool instead.',
+				'401': 'invalid_key: the header is not Bearer ho_live_ followed by 64 lowercase hex characters, or names no key. Never answered as an anonymous POST instead.',
 				'402': 'payment_required: the key is not active.',
 				'403': 'witness_plan_required: the key exists but is not an Evidence plan key.',
 				'429': 'quota_exceeded: this key\'s daily quota is used; or RATE_LIMITED.',
 				'503': 'witness_unavailable: the key store could not answer, or the store is unavailable.',
 			},
-			receipts: 'Receipts are identical for both pools: the same fields, signed the same way. Nothing in a receipt says which pool stored it.',
+			receipts: 'Receipts are identical with and without an account: the same fields, signed the same way. Nothing in a receipt says which it was.',
 			rate_limit: `About ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} requests per minute per client address and per account.`,
 		},
 	},
@@ -6382,7 +6403,7 @@ const WITNESS_SPEC_DOC = {
 			'Records after the last witnessed checkpoint, which can be cut off or rewritten undetectably.',
 			'A history rewritten before it was first witnessed (compare received_at with the records\' ts: that gap is the exposure window).',
 			'A session the operator never presents, because the verifier looks up only the session_id of the chain it was given, and a rewrite under a new session_id or a new key starts with no receipts.',
-			'Unwitnessed periods: a failed checkpoint never blocks a tool call, a killed process writes no final checkpoint, and because the witness accepts checkpoints from anyone without an account, anyone can use up the rate limit or the daily cap and leave other operators\' checkpoints unwitnessed until it resets.',
+			'Unwitnessed periods: a failed checkpoint never blocks a tool call, a killed process writes no final checkpoint, and because the witness accepts checkpoints from anyone without an account, anyone can use up the rate limit, or, with checkpoints under enough different keys, the safety limit over all anonymous callers, and leave other operators\' checkpoints unwitnessed until it resets. The free allowance of a log key can be used up only by checkpoints that key signed.',
 			'A wrong witness, in these ways. Nothing here lets a verifier detect Headless Oracle omitting receipts from a query or never batching one. A false received_at is not detected if it is off by no more than the time between the receipt and its batch, normally minutes; a larger backdating shows only as a batch made long after the received_at it holds, which is also what an outage looks like, and what every receipt issued before batch 1 looks like. Losing stored rows shows only to someone who kept the receipt, its proof or its batch\'s leaves. A receipt that is not yet in a confirmed batch rests on Headless Oracle\'s word, and whoever steals its signing key can sign new receipts, but cannot fit one into a batch already confirmed. The batches are chained and public, but there is no independent copy of them, so save the ones you rely on.',
 		],
 		honest_cases_that_verify_tampered: [
@@ -6423,7 +6444,7 @@ export async function readWitnessBody(request: Request): Promise<Uint8Array | nu
 
 type WitnessJson = (body: unknown, status?: number, extraHeaders?: Record<string, string>) => Response;
 
-// H4a: what an agent can buy when a witness pool is used up: the two Evidence
+// H4a: what an agent can buy when a witness limit is reached: the two Evidence
 // plans, their prices and daily checkpoint limits, and the exact checkout call.
 // Every figure is a projection of REFEREE_PRICES and EVIDENCE_PLAN_QUOTA. A
 // function, not a const, so nothing here is read before those are initialised.
@@ -7591,9 +7612,9 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	const reply = (body: unknown, status: number, headers: Record<string, string> = {}) => wj(body, status, headers);
 
 	// B-445, witness-spec/0.6: only an anonymous request that declares 0.6 can
-	// pay, or be asked to. Any other request behaves exactly as under 0.5, so a
-	// keyed caller (HO's own record job among them) is never charged, and a 0.5
-	// client is never sent a 402 in place of the 503.
+	// pay, or be asked to. So a keyed caller is never charged, and a client that
+	// does not declare 0.6 (HO's own record job among them) is never sent a 402 in
+	// place of the 429 or the 503.
 	const paidLane = authHeader === null
 		&& (request.headers.get('Witness-Spec') ?? '').trim() === '0.6'
 		&& !!env.ORACLE_PAYMENT_ADDRESS;
@@ -7628,7 +7649,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 
 	// Check 1.5, the key. Only readKeyRecord: checkApiKey would decrement a
 	// credits balance and map an evidence plan to 'free'. A request that sent a
-	// header is never answered from the anonymous pool.
+	// header is never answered as an anonymous one.
 	let account: { id: string; plan: EvidencePlan } | null = null;
 	if (authHeader !== null) {
 		if (!WITNESS_KEY_HEADER.test(authHeader)) return reply({ error: 'invalid_key' }, 401);
@@ -7743,36 +7764,59 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const t = new Date();
 		const receivedAt = t.toISOString();
 		const day = receivedAt.slice(0, 10);
-		const pool = account ? account.id : 'anon';
-		const limit = account ? EVIDENCE_PLAN_QUOTA[account.plan] : WITNESS_DAILY_CAP;
-		const refuse = (): Response => {
-			if (!account) {
-				console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
-				if (paidLane) {
-					return paymentChallenge(`The anonymous pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints is used up for this UTC day. Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`);
-				}
-				// Status unchanged (spec: 503 witness_unavailable); the body adds the
-				// way out, so an agent does not have to wait for 00:00 UTC.
-				return wj({ error: 'witness_unavailable', upgrade: witnessUpgrade() }, 503);
-			}
-			const nextMidnight = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
-			const retryAfter = Math.min(86_400, Math.max(1, Math.ceil((nextMidnight - t.getTime()) / 1000)));
-			return reply(
-				{ error: 'quota_exceeded', message: `This key's quota of ${formatCallsGrouped(limit)} new checkpoints per UTC day is used. It resets at 00:00 UTC.`, retry_after_seconds: retryAfter, upgrade: witnessUpgrade() },
-				429,
-				{ 'Retry-After': String(retryAfter) },
-			);
-		};
+		const nextMidnight = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
+		const retryAfter = Math.min(86_400, Math.max(1, Math.ceil((nextMidnight - t.getTime()) / 1000)));
+		const quotaExceeded = (message: string): Response => reply(
+			{ error: 'quota_exceeded', message, retry_after_seconds: retryAfter, upgrade: witnessUpgrade() },
+			429,
+			{ 'Retry-After': String(retryAfter) },
+		);
+		const payInstead = `Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`;
+		// The counters this row goes through, in order. An anonymous one counts
+		// against its log key first, so a key over its allowance adds nothing to the
+		// count all anonymous callers share.
+		const counters: { pool: string; limit: number; refuse: () => Response }[] = account
+			? [{
+				pool:   account.id,
+				limit:  EVIDENCE_PLAN_QUOTA[account.plan],
+				refuse: () => quotaExceeded(`This key's quota of ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA[account.plan])} new checkpoints per UTC day is used. It resets at 00:00 UTC.`),
+			}]
+			: [{
+				pool:   `key:${kid}`,
+				limit:  WITNESS_KEY_DAILY_FREE,
+				refuse: () => {
+					const used = `This log key's free allowance of ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day is used.`;
+					return paidLane ? paymentChallenge(`${used} ${payInstead}`) : quotaExceeded(`${used} It resets at 00:00 UTC.`);
+				},
+			}, {
+				pool:   'anon',
+				limit:  WITNESS_DAILY_CAP,
+				refuse: () => {
+					console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
+					if (paidLane) {
+						return paymentChallenge(`The safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together is reached. ${payInstead}`);
+					}
+					// Status unchanged (spec: 503 witness_unavailable); the body adds the
+					// way out, so an agent does not have to wait for 00:00 UTC.
+					return wj({ error: 'witness_unavailable', upgrade: witnessUpgrade() }, 503);
+				},
+			}];
 		if (payment === null) {
 			if (_witnessOverLimitDay !== day) {
 				_witnessOverLimit = new Set<string>();
 				_witnessOverLimitDay = day;
 			}
-			if (_witnessOverLimit.has(`${day}|${pool}`)) return refuse();
-			const used = await db.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, pool).first<{ n: number }>();
-			if ((used?.n ?? 0) > limit) {
-				_witnessOverLimit.add(`${day}|${pool}`);
-				return refuse();
+			// Every remembered limit is looked at before any counter is written, so
+			// once the safety limit is reached a new key costs no write either.
+			for (const c of counters) {
+				if (_witnessOverLimit.has(`${day}|${c.pool}`)) return c.refuse();
+			}
+			for (const c of counters) {
+				const used = await db.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, c.pool).first<{ n: number }>();
+				if ((used?.n ?? 0) > c.limit) {
+					_witnessOverLimit.add(`${day}|${c.pool}`);
+					return c.refuse();
+				}
 			}
 		}
 
@@ -8223,7 +8267,7 @@ async function hoWitnessKey(env: Env): Promise<{ sk: Uint8Array; x: string; kid:
 }
 
 // Hands a checkpoint to handleWitness as an in-process Request: the same
-// checks, the same anonymous daily cap, the same insert as an outside POST.
+// checks, the same anonymous limits, the same insert as an outside POST.
 export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, publicKeyJwk: unknown, now: Date): Promise<{ status: number; body: Record<string, unknown> }> {
 	const request = new Request(HO_RECORD_WITNESS_SUBMIT, {
 		method:  'POST',
@@ -10020,7 +10064,7 @@ const CHIRINDO_LEAD = `Chirindo by Headless Oracle: evidence for AI agents. ${CH
 
 const CHIRINDO_INTRO_UNTIL = longDate(REFEREE_INTRODUCTORY_UNTIL);
 
-const CHIRINDO_PLANS_MD = `- Free: anonymous checkpoints from a shared pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, shared by every anonymous caller. Once it is used up, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
+const CHIRINDO_PLANS_MD = `- Free, with no account: each log key (kid) can store up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Over that, a new checkpoint under that key gets 429 quota_exceeded until the next UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day covers all anonymous callers together; once it is reached, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
 - Evidence Starter: ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day. Plan id custody_90d. Introductory until ${CHIRINDO_INTRO_UNTIL}.
 - Evidence: ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day. Plan id custody_1y. Introductory until ${CHIRINDO_INTRO_UNTIL}.
 - Evidence pilot for a team in its audit window: $${EVIDENCE_PILOT_USD.toLocaleString('en-US')} fixed, scope agreed by conversation. Write to ${CONTACT_EMAIL}.
@@ -10036,7 +10080,7 @@ const CHIRINDO_TOOLS_MD = `- [Chirindo gate (npm @headlessoracle/chirindo)](http
 const CHIRINDO_SECTIONS_MD = `## Chirindo Witness
 
 - [Witness spec (machine-readable)](${WITNESS_SPEC_URL}): wire contract, the checks in order, error codes, and honest limits.
-- [Submit a checkpoint (POST only)](${WITNESS_SUBMIT_URL}): body {"checkpoint":{"v","type","session_id","count","last_entry_hash","ts","kid","sig"},"public_key_jwk":{...}}, an Ed25519-signed checkpoint with its public key as a JWK; exact rules in the spec. No account is needed for the free pool.
+- [Submit a checkpoint (POST only)](${WITNESS_SUBMIT_URL}): body {"checkpoint":{"v","type","session_id","count","last_entry_hash","ts","kid","sig"},"public_key_jwk":{...}}, an Ed25519-signed checkpoint with its public key as a JWK; exact rules in the spec. No account is needed for the free allowance.
 - Query the receipts, no setup: GET ${WITNESS_SUBMIT_URL}?kid=<thumbprint>&session_id=<id>. This is the check that does not depend on the operator.
 - Host: ${WITNESS_SPEC_DOC.base_url_note}
 
@@ -10795,7 +10839,7 @@ metadata:
 
 > ${CHIRINDO_LEAD}
 
-Chirindo Witness is a REST API: POST ${WITNESS_SUBMIT_URL}, contract and every limit at ${WITNESS_SPEC_URL}, free pool and Evidence plans at https://headlessoracle.com/v5/pricing. It is a separate x402 resource from the receipts below, and only for a client that opts in: an anonymous POST that sends \`Witness-Spec: 0.6\` may pay $${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC per checkpoint, and is sent a 402 challenge instead of a 503 once the free pool is used up. A POST without that header, or with an Evidence plan key, is never asked to pay.
+Chirindo Witness is a REST API: POST ${WITNESS_SUBMIT_URL}, contract and every limit at ${WITNESS_SPEC_URL}, free allowance and Evidence plans at https://headlessoracle.com/v5/pricing. It is a separate x402 resource from the receipts below, and only for a client that opts in: an anonymous POST that sends \`Witness-Spec: 0.6\` may pay $${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC per checkpoint, and is sent a 402 challenge instead of a 429 or 503 once its log key's free allowance is used up or the safety limit over all anonymous callers is reached. A POST without that header, or with an Evidence plan key, is never asked to pay.
 
 ## Market-state receipts (the x402 resource)
 
@@ -11891,7 +11935,7 @@ const AGENT_JSON = {
 		{
 			id:          'witness_submit_checkpoint',
 			name:        'Submit a checkpoint to Chirindo Witness',
-			description: `Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ${WITNESS_SPEC_DOC.purpose} Free from a shared anonymous pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, or against an Evidence plan key's own quota (Authorization: Bearer <key>).`,
+			description: `Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ${WITNESS_SPEC_DOC.purpose} Free with no account for up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key per UTC day, within a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together, or against an Evidence plan key's own quota (Authorization: Bearer <key>).`,
 			endpoint:    WITNESS_SUBMIT_URL,
 			method:      'POST',
 			auth:        false,
@@ -12564,7 +12608,7 @@ const MCP_TOOLS = [
 			'Model-agnostic: works identically regardless of which AI model consumes it. ' +
 			'WHEN TO USE: when you need to understand how to authenticate or pay before making a request that requires a key or payment. ' +
 			`Returns upgrade ladder: sandbox (200 calls free), x402 per-request ($${X402_PRICE_USDC} USDC), x402 sandbox (10 credits for $${X402_PRICE_USDC}), credit packs ($5 = 1000 calls), builder subscription (${BUILDER_MONTHLY_SHORT} = ${BUILDER_CALLS_COMPACT}/day). ` +
-			`Also returns chirindo_witness: the free anonymous Witness pool (${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, shared) and the Evidence plans custody_90d and custody_1y with their prices, daily checkpoint limits and the exact checkout call. ` +
+			`Also returns chirindo_witness: the free Witness allowance (${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key per UTC day, within a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together) and the Evidence plans custody_90d and custody_1y with their prices, daily checkpoint limits and the exact checkout call. ` +
 			'RETURNS: { sandbox, x402_per_request, x402_sandbox, credits, builder, agent_native_path, chirindo_witness }. ' +
 			'No authentication required. Always returns 200.',
 		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -12852,7 +12896,7 @@ const OPENAPI_SPEC = {
 					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key or that the records are true. ' +
 					'Checks run in order and fail closed with 400 on the first failure: bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_jwk, kid_mismatch, bad_signature. ' +
 					'checkpoint.sig is base64url without padding (86 chars), never hex. A checkpoint\'s identity is (kid, session_id, count, last_entry_hash): a new identity returns 201, a stored one returns 200 with the stored receipt. ' +
-					`About 60 requests per minute per client address, counted per Cloudflare location; ${formatCallsGrouped(WITNESS_DAILY_CAP)} new anonymous rows per UTC day, best effort. ` +
+					`About 60 requests per minute per client address, counted per Cloudflare location. With no Authorization header, ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key (kid) per UTC day, then 429 quota_exceeded, and a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together, then 503; both best effort. ` +
 					`Optional Authorization: Bearer <Evidence plan key> counts against the key's own quota instead (up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} or ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day) and is limited at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address and per account. Full contract and honest limits: GET /v1/witness/spec.`,
 				security: [{}, { WitnessKey: [] }],
 				requestBody: {
@@ -12897,8 +12941,8 @@ const OPENAPI_SPEC = {
 					'401': { description: 'invalid_key: the Authorization header is malformed or names no key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'402': { description: 'payment_required: the key is not active', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'403': { description: 'witness_plan_required: the key is not an Evidence plan key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'429': { description: 'RATE_LIMITED, or quota_exceeded for an account over its daily quota; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the anonymous daily cap is reached; no receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'429': { description: 'RATE_LIMITED, or quota_exceeded: a log key over its free daily allowance, or an account over its daily quota; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the safety limit over all anonymous callers is reached; no receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},
 			get: {
@@ -15294,7 +15338,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 			capabilities:    { tools: {}, resources: {}, prompts: {} },
 			instructions:
 				`Headless Oracle sells Chirindo, evidence for AI agents. ${CHIRINDO_SUMMARY} ${WITNESS_SPEC_DOC.honest_limits.sidecar} ` +
-				`Chirindo Witness is a REST API, not one of these MCP tools: POST ${WITNESS_SUBMIT_URL}; contract and every limit at ${WITNESS_SPEC_URL}; free pool and Evidence plans at https://headlessoracle.com/v5/pricing. ` +
+				`Chirindo Witness is a REST API, not one of these MCP tools: POST ${WITNESS_SUBMIT_URL}; contract and every limit at ${WITNESS_SPEC_URL}; free allowance and Evidence plans at https://headlessoracle.com/v5/pricing. ` +
 				'The MCP tools below are Headless Oracle\'s market-state attestations. ' +
 				'Headless Oracle provides cryptographically signed market-state attestations (SMA receipts) for 28 global exchanges — equities, derivatives, and 24/7 crypto. ' +
 				'These tools are a PRE-EXECUTION gate, not optional data. Call them before any financial transaction, trade execution, or capital commitment. ' +
@@ -20891,19 +20935,21 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							description:  'Unlimited calls/day. Unlimited webhooks. Dedicated support and direct engineering access; service levels by agreement after the public beta.',
 							features:     ['Unlimited calls/day', 'Unlimited webhooks', '28 exchanges', 'Dedicated support', 'Paddle billing'],
 						},
-						// H3a (G6): Chirindo Witness. The free pool and the two
+						// H3a (G6): Chirindo Witness. The free allowance and the two
 						// Evidence plans, projected from the constants the witness
 						// enforces. The plans are bought with their custody plan id.
 						{
 							id:                  'witness_free',
-							name:                'Chirindo Witness, free pool',
+							name:                'Chirindo Witness, free',
 							plan:                null,
 							price_usd:           0,
 							price_label:         'Free',
 							interval:            null,
-							checkpoints_per_day: WITNESS_DAILY_CAP,
-							pool:                'shared by every anonymous caller',
-							provision:           `POST ${WITNESS_SUBMIT_URL} with no key`,
+							checkpoints_per_day: WITNESS_KEY_DAILY_FREE,
+							counted_per:         'log key (kid)',
+							safety_limit_per_day: WITNESS_DAILY_CAP,
+							description:         `Each log key has its own ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} per UTC day covers all anonymous callers together; once it is reached, new anonymous checkpoints are refused until 00:00 UTC.`,
+							provision:           `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
 							introductory_until:  null,
 						},
 						// B-445: the opt-in paid lane, priced from X402_RESOURCE_SPECS.
@@ -20917,7 +20963,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							interval:            null,
 							checkpoints_per_day: null,
 							provision:           `POST ${WITNESS_SUBMIT_URL} with no key, the header Witness-Spec: 0.6 and an x402 payment`,
-							description:         'Opt-in only: a request without Witness-Spec: 0.6, or with a key, is never charged. Paid checkpoints do not use the free pool.',
+							description:         'Opt-in only: a request without Witness-Spec: 0.6, or with a key, is never charged. Paid checkpoints do not use the free allowance.',
 							introductory_until:  null,
 						},
 						{

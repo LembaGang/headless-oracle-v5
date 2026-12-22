@@ -1,7 +1,7 @@
 // B-445: the opt-in paid checkpoint lane, witness-spec/0.6. Only an anonymous
 // POST that sends Witness-Spec: 0.6 can pay or be asked to pay; every other
-// request keeps 0.5 behaviour (503 when the anonymous pool is used up, 402 only
-// for an inactive key). The facilitator is mocked through globalThis.fetch.
+// request is never asked to pay (429 over its key's allowance, 503 at the limit
+// over all anonymous callers, 402 only for an inactive key). The facilitator is mocked through globalThis.fetch.
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -50,6 +50,8 @@ function post(body: string, headers: Record<string, string> = {}): Promise<Respo
 	return call(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
 }
 
+// CHANGED (0.7, per-key allowance): the limit over all anonymous callers, which
+// the tests below set as reached, is 5,000, was 2,000.
 async function setAnonUsage(n: number): Promise<void> {
 	await env.WITNESS_DB!.prepare('INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?) ON CONFLICT (day, pool) DO UPDATE SET n = excluded.n')
 		.bind(new Date().toISOString().slice(0, 10), 'anon', n).run();
@@ -100,7 +102,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 
 describe('B-445 (a): a 0.5 request is unchanged', () => {
 	it('no header, pool used up: 503 witness_unavailable, even with a payment attached; nothing verified', async () => {
-		await setAnonUsage(2000);
+		await setAnonUsage(5000);
 		for (const headers of [{}, { 'X-Payment': PAYMENT }]) {
 			const res = await post(await newBody(), headers);
 			expect(res.status).toBe(503);
@@ -126,7 +128,7 @@ describe('B-445 (a): a 0.5 request is unchanged', () => {
 describe('B-445 (b): a 0.6 request with a valid payment', () => {
 	it('is stored, and verify and settle are both asked for the checkpoint amount (1000) on the checkpoint resource, whatever the pool', async () => {
 		expect(SPECS.checkpoint?.amountAtomic).toBe('1000');
-		await setAnonUsage(2000);
+		await setAnonUsage(5000);
 		const res = await post(await newBody(), { ...V06, 'X-Payment': PAYMENT });
 		expect(res.status).toBe(201);
 		expect(sent).toEqual([
@@ -136,7 +138,7 @@ describe('B-445 (b): a 0.6 request with a valid payment', () => {
 		expect(res.headers.get('X-Payment-Response')).not.toBeNull();
 		expect(await rowCount()).toBe(1);
 		// The paid row is not counted in the anonymous pool.
-		expect(await anonUsage()).toBe(2000);
+		expect(await anonUsage()).toBe(5000);
 	});
 
 	it('a repeat of a stored checkpoint is answered 200 without verifying the payment', async () => {
@@ -160,7 +162,7 @@ describe('B-445 (c): a 0.6 request with no payment and the pool available', () =
 
 describe('B-445 (d): a 0.6 request with no payment and the pool used up', () => {
 	it('gets 402 whose body and headers carry 1000 and 0.001 USDC; nothing stored', async () => {
-		await setAnonUsage(2000);
+		await setAnonUsage(5000);
 		const res = await post(await newBody(), V06);
 		expect(res.status).toBe(402);
 		const body = await res.json() as { error: string; x402Version: number; accepts: Array<Record<string, unknown>>; upgrade: unknown };
@@ -181,7 +183,7 @@ describe('B-445 (d): a 0.6 request with no payment and the pool used up', () => 
 describe('B-445 (e): a keyed request with the 0.6 header is never asked to pay', () => {
 	it('an active Evidence key with the anonymous pool used up and a payment attached: 201, nothing verified', async () => {
 		const auth = await putKey('8', { plan: 'evidence', status: 'active' });
-		await setAnonUsage(2000);
+		await setAnonUsage(5000);
 		const res = await post(await newBody(), { ...auth, ...V06, 'X-Payment': PAYMENT });
 		expect(res.status).toBe(201);
 		expect(sent).toEqual([]);
