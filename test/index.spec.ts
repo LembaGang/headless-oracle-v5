@@ -825,7 +825,7 @@ describe('W5: no worker surface links a page that does not exist', () => {
 		'/', '/docs', '/pricing', '/status', '/docs/x402-payments', '/docs/integrations/datacamp-workspace',
 		'/v5/metrics/public', '/docs/integrations/tradingagents-risk', '/docs/specifications/pre-trade-stack',
 		'/docs/integrations/ampersend', '/docs/specifications/cpvr-1', '/standards', '/halt-gate',
-		'/witness', '/auditors', '/about', '/verify',
+		'/witness', '/auditors', '/prove-agent-log', '/about', '/verify',
 		// H6: served by this worker (route headlessoracle.com/record*), not Pages.
 		'/record.md',
 		// 2026-11-10: the 15 public Pages pages headless-oracle-web's drift check found missing
@@ -862,7 +862,7 @@ describe('W5: no worker surface links a page that does not exist', () => {
 
 	const SURFACE_PATHS = ['/sitemap.xml', '/llms.txt', '/llms-full.txt', '/AGENTS.md'];
 
-	it('/sitemap.xml lists exactly the thirty-three pages that exist', async () => {
+	it('/sitemap.xml lists exactly the thirty-four pages that exist', async () => {
 		const xml = await (await fetchWorker('/sitemap.xml')).text();
 		const locs = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g), (m) => m[1]);
 		expect([...locs].sort()).toEqual([...SITEMAP_LOCS].sort());

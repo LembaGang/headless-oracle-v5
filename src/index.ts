@@ -9804,6 +9804,12 @@ const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://headlessoracle.com/prove-agent-log</loc>
+    <lastmod>2026-12-22</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://headlessoracle.com/about</loc>
     <lastmod>2026-10-05</lastmod>
     <changefreq>monthly</changefreq>
