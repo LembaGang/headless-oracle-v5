@@ -299,9 +299,20 @@ export function proofFromSubmissions(digest: Uint8Array, subs: OtsSubmission[]):
 
 export type OtsUpgradeResult = { uri: string; outcome: 'upgraded' | 'pending' | 'error'; detail?: string };
 
-// GET <calendar>/timestamp/<commitment> for each pending attestation, at most
-// `maxRequests` of them. A 404 means the calendar has not committed yet. Only
-// an answer that reaches a Bitcoin attestation is grafted in.
+// GET <calendar>/timestamp/<commitment>. Null when the answer reaches no Bitcoin
+// attestation: a 404 means the calendar has not committed yet.
+async function askCalendar(p: OtsPending, fetchFn: Fetch): Promise<OtsNode | null> {
+	const res = await fetchFn(`${p.uri}/timestamp/${p.commitment}`, { headers: OTS_HEADERS, signal: AbortSignal.timeout(10_000) });
+	if (res.status === 404) return null;
+	if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+	const commitment = new Uint8Array(p.commitment.match(/../g)!.map((h) => parseInt(h, 16)));
+	const answer = parseTimestamp(await readCapped(res), commitment);
+	return bitcoinHeights(answer).length > 0 ? answer : null;
+}
+
+// Asks about each pending attestation, at most `maxRequests` of them. Only an
+// answer that reaches a Bitcoin attestation is grafted in. That attestation is
+// the calendar's word: see upgradeCheckedProof.
 export async function upgradeProof(proof: Uint8Array, maxRequests: number, fetchFn: Fetch): Promise<{ proof: Uint8Array; results: OtsUpgradeResult[]; requests: number; complete: boolean }> {
 	const { digest, node } = parseDetachedFile(proof);
 	const results: OtsUpgradeResult[] = [];
@@ -311,12 +322,8 @@ export async function upgradeProof(proof: Uint8Array, maxRequests: number, fetch
 		if (requests >= maxRequests) break;
 		requests++;
 		try {
-			const res = await fetchFn(`${p.uri}/timestamp/${p.commitment}`, { headers: OTS_HEADERS, signal: AbortSignal.timeout(10_000) });
-			if (res.status === 404) { results.push({ uri: p.uri, outcome: 'pending' }); continue; }
-			if (res.status !== 200) { results.push({ uri: p.uri, outcome: 'error', detail: `HTTP ${res.status}` }); continue; }
-			const commitment = new Uint8Array(p.commitment.match(/../g)!.map((h) => parseInt(h, 16)));
-			const answer = parseTimestamp(await readCapped(res), commitment);
-			if (bitcoinHeights(answer).length === 0) { results.push({ uri: p.uri, outcome: 'pending' }); continue; }
+			const answer = await askCalendar(p, fetchFn);
+			if (!answer) { results.push({ uri: p.uri, outcome: 'pending' }); continue; }
 			applyUpgrade(node, p.commitment, answer);
 			results.push({ uri: p.uri, outcome: 'upgraded' });
 		} catch (err: unknown) {
@@ -324,4 +331,98 @@ export async function upgradeProof(proof: Uint8Array, maxRequests: number, fetch
 		}
 	}
 	return { proof: detachedFile(digest, node), results, requests, complete: bitcoinHeights(node).length > 0 };
+}
+
+// ── Checked proofs: the witness's batches do not take a calendar's word ──
+
+// The hosts the stock client accepts for its calendars, which are those that
+// OTS_CALENDARS and the pools in front of them answer with. A bare https origin
+// only, since requests are built on it.
+const CALENDAR_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)+calendar\.(?:opentimestamps\.org|eternitywall\.com|catallaxy\.com)$/;
+export function isCalendar(uri: string): boolean {
+	return CALENDAR_ORIGIN.test(uri) || OTS_CALENDARS.includes(uri);
+}
+
+// `node` cut down to the path to the first attestation `keep` accepts, or null.
+function pathTo(node: OtsNode, keep: (a: OtsAttestation, msg: Uint8Array) => boolean): OtsNode | null {
+	const a = node.attestations.find((x) => keep(x, node.msg));
+	if (a) return { msg: node.msg, attestations: [a], ops: [] };
+	for (const { op, child } of node.ops) {
+		const kept = pathTo(child, keep);
+		if (kept) return { msg: node.msg, attestations: [], ops: [{ op, child: kept }] };
+	}
+	return null;
+}
+
+// A calendar's answer to POST /digest, cut down to its pending attestation, the
+// one thing it can honestly hold: a Bitcoin attestation this early is made up.
+export function pendingOnly(sub: OtsSubmission): OtsSubmission {
+	if (!sub.timestamp) return sub;
+	try {
+		const timestamp = pathTo(sub.timestamp, (a) => {
+			if (toHexBytes(a.tag) !== TAG_PENDING) return false;
+			const r = new Reader(a.payload);
+			return isCalendar(new TextDecoder().decode(r.varbytes(1000))) && r.eof();
+		});
+		if (timestamp) return { ...sub, timestamp };
+	} catch { /* an unreadable attestation */ }
+	return { calendar: sub.calendar, ok: false, error: 'no usable pending attestation in the answer' };
+}
+
+const BLOCK_EXPLORERS = ['https://blockstream.info/api', 'https://mempool.space/api'];
+export interface OtsBlock { height: number; merkle_root: string; time: string }
+
+// The block at `height` as the first explorer that answers has it, or null. Both
+// serve the same two paths; merkle_root is hex in the usual reversed byte order.
+export async function readBlock(height: number, fetchFn: Fetch): Promise<OtsBlock | null> {
+	const hash64 = /^[0-9a-f]{64}$/;
+	for (const api of BLOCK_EXPLORERS) {
+		const get = async (path: string): Promise<string> => {
+			const res = await fetchFn(api + path, { headers: { 'User-Agent': OTS_HEADERS['User-Agent'] }, signal: AbortSignal.timeout(10_000) });
+			if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+			return new TextDecoder().decode(await readCapped(res));
+		};
+		try {
+			const hash = (await get(`/block-height/${height}`)).trim();
+			if (!hash64.test(hash)) throw new Error('not a block hash');
+			const b = JSON.parse(await get(`/block/${hash}`)) as { id: string; height: number; merkle_root: string; timestamp: number };
+			if (b.id !== hash || b.height !== height || !hash64.test(b.merkle_root) || !(b.timestamp > 0)) throw new Error('not the block asked for');
+			return { height, merkle_root: b.merkle_root, time: new Date(b.timestamp * 1000).toISOString() };
+		} catch { /* the next explorer */ }
+	}
+	return null;
+}
+
+// upgradeProof for a proof that is `complete` only once a Bitcoin claim matches
+// its block's merkle root. Only the path to that claim is grafted in; a claim that
+// does not match, or that no explorer could settle, leaves the proof as it was and
+// the next calendar is asked. That calendar joins `skip`, so in one run it cannot
+// use up the requests the others need. At most two claims per answer are looked
+// at (one is normal). `left` is how many requests the caller still allows.
+export async function upgradeCheckedProof(
+	proof: Uint8Array, skip: Set<string>, left: () => number, blockAt: (height: number) => Promise<OtsBlock | null>, fetchFn: Fetch,
+): Promise<{ proof: Uint8Array; block: OtsBlock | null; errors: string[] }> {
+	const { digest, node } = parseDetachedFile(proof);
+	const errors: string[] = [];
+	for (const p of pendingAttestations(node)) {
+		if (left() <= 0) break;
+		if (skip.has(p.uri) || !isCalendar(p.uri)) continue;
+		try {
+			const answer = await askCalendar(p, fetchFn);
+			if (!answer) continue;
+			for (const height of [...new Set(bitcoinHeights(answer))].slice(0, 2)) {
+				const block = await blockAt(height);
+				const matched = block && pathTo(answer, (a, msg) => toHexBytes(a.tag) === TAG_BITCOIN && eqBytes(a.payload, varuint(height)) && toHexBytes(msg.slice().reverse()) === block.merkle_root);
+				if (matched) {
+					applyUpgrade(node, p.commitment, matched);
+					return { proof: detachedFile(digest, node), block, errors };
+				}
+				errors.push(`${p.uri} claims block ${height}, ${block ? 'whose merkle root is another' : 'which no explorer answered for'}`);
+			}
+			skip.add(p.uri);
+		} catch (err: unknown) {
+			errors.push(`${p.uri} ${err instanceof Error ? err.message : 'unknown error'}`);
+		}
+	}
+	return { proof, block: null, errors };
 }

@@ -1,7 +1,8 @@
 // Witness spec v0.7: receipt batches tied to Bitcoin (witness-log/1, section 4).
 // The tree, the canonical bytes and the .ots checks are done here with code
 // written for this file, so the worker and the test can disagree. No live
-// network: the calendars are faked through the job's fetch seam.
+// network: the calendars and the block explorers are faked through the job's
+// fetch seam.
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -11,7 +12,7 @@ import worker, {
 	ensureHoRecordSchema, clearHoRecordSchemaCache,
 } from '../src';
 import { merkleLeaf, merkleRoot, merklePath } from '../src/rfc6962';
-import { parseDetachedFile, pendingAttestations, bitcoinHeights, serializeTimestamp, type OtsNode } from '../src/ots';
+import { parseDetachedFile, pendingAttestations, bitcoinHeights, serializeTimestamp, isCalendar, type OtsNode } from '../src/ots';
 
 type Limiter = { limit: (o: { key: string }) => Promise<{ success: boolean }> };
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -74,33 +75,80 @@ function pendingAtt(uri: string) {
 	const u = enc.encode(uri);
 	return { tag: fromHex('83dfe30d2ef90c8e'), payload: new Uint8Array([u.length, ...u]) };
 }
+const bitcoinAtt = (height: number) => {
+	const payload: number[] = [];
+	for (let n = height; ; n >>= 7) { if (n < 128) { payload.push(n); break; } payload.push((n & 127) | 128); }
+	return { tag: fromHex('0588960d73d71901'), payload: new Uint8Array(payload) };
+};
+// msg -> append `tail` -> sha256, where the attestations sit.
+async function chain(msg: Uint8Array, tail: Uint8Array, attestations: OtsNode['attestations']): Promise<OtsNode> {
+	const appended = new Uint8Array([...msg, ...tail]);
+	return { msg, attestations: [], ops: [{ op: { tag: 0xf0, arg: tail }, child: { msg: appended, attestations: [], ops: [{ op: { tag: 0x08 }, child: { msg: await sha(appended), attestations, ops: [] } }] } }] };
+}
+const EXPLORERS = ['https://blockstream.info/api', 'https://mempool.space/api'];
+const HEIGHT = 100000;
+const BLOCK_TIME = '2026-12-22T11:59:07.000Z';
+const blockHash = (height: number) => height.toString(16).padStart(64, '0');
 // POST /digest answers a pending timestamp; GET /timestamp/<c> answers 404 until
-// `confirmed`, then a Bitcoin attestation at height 100000.
+// `confirmed`. Then block 100000 holds every commitment given out so far: its
+// merkle root is SHA-256 over all of them, so the batches share the block. The
+// explorers answer for any height; every other block has another root. A test
+// replaces what a calendar says through `post` and `get`.
 function calendars() {
 	const state = { down: [] as string[], confirmed: false };
+	const lies: { post?: (cal: string, digest: Uint8Array) => Promise<OtsNode | null>; get?: (cal: string, commitment: Uint8Array, truth: OtsNode | null) => Promise<OtsNode | null> } = {};
 	const posted: string[] = [];
 	const gets: string[] = [];
+	const explorer: string[] = [];
+	const urls: string[] = [];
+	const redirects = new Set<unknown>();
+	const given: Uint8Array[] = [];
+	let block: Uint8Array[] | null = null;
+	const flat = (parts: Uint8Array[]) => new Uint8Array(parts.flatMap((p) => [...p]));
+	// Prepend what is before the commitment in the block, append what is after, hash.
+	const truthAbout = async (commitment: Uint8Array): Promise<OtsNode | null> => {
+		if (!state.confirmed) return null;
+		block ??= [...given];
+		const at = block.findIndex((c) => hex(c) === hex(commitment));
+		if (at < 0) return null;
+		const steps = [{ tag: 0xf1, arg: flat(block.slice(0, at)) }, { tag: 0xf0, arg: flat(block.slice(at + 1)) }].filter((o) => o.arg.length > 0);
+		const start = flat([steps[0]?.tag === 0xf1 ? steps[0].arg : new Uint8Array(0), commitment]);
+		let node: OtsNode = { msg: flat(block), attestations: [], ops: [{ op: { tag: 0x08 }, child: { msg: await sha(...block), attestations: [bitcoinAtt(HEIGHT)], ops: [] } }] };
+		for (const op of steps.reverse()) node = { msg: op.tag === 0xf0 ? start : commitment, attestations: [], ops: [{ op, child: node }] };
+		return node;
+	};
+	const answer = (node: OtsNode) => new Response(serializeTimestamp(node), { status: 200 });
 	const fetchFn: Fetch = async (input, init) => {
+		urls.push(input);
+		redirects.add(init?.redirect);
+		const api = EXPLORERS.find((e) => input.startsWith(e));
+		if (api) {
+			explorer.push(input);
+			if (state.down.includes(api)) return new Response('down', { status: 503 });
+			const [kind, id] = input.slice(api.length + 1).split('/');
+			if (kind === 'block-height') return new Response(blockHash(Number(id)));
+			const height = parseInt(id, 16);
+			const root = height === HEIGHT && block ? await sha(...block) : new Uint8Array(32).fill(1);
+			return Response.json({ id, height, merkle_root: hex(root.slice().reverse()), timestamp: Date.parse(BLOCK_TIME) / 1000 });
+		}
 		const cal = CAL.find((c) => input.startsWith(c));
 		if (!cal) return new Response('no', { status: 599 });
 		if (init?.method === 'POST') posted.push(hex(new Uint8Array(init.body as Uint8Array))); else gets.push(input);
 		if (state.down.includes(cal)) return new Response('down', { status: 503 });
 		if (init?.method === 'POST') {
 			const body = new Uint8Array(init.body as Uint8Array);
-			const nonce = enc.encode(cal.slice(8, 24));
-			const appended = new Uint8Array([...body, ...nonce]);
-			const node: OtsNode = { msg: body, attestations: [], ops: [{ op: { tag: 0xf0, arg: nonce }, child: { msg: appended, attestations: [], ops: [{ op: { tag: 0x08 }, child: { msg: await sha(appended), attestations: [pendingAtt(cal)], ops: [] } }] } }] };
-			return new Response(serializeTimestamp(node), { status: 200 });
+			const lie = await lies.post?.(cal, body);
+			if (lie) return answer(lie);
+			const node = await chain(body, enc.encode(cal.slice(8, 24)), [pendingAtt(cal)]);
+			given.push(node.ops[0].child.ops[0].child.msg);
+			return answer(node);
 		}
-		if (!state.confirmed) return new Response('Pending', { status: 404 });
 		const commitment = fromHex(input.slice(input.lastIndexOf('/') + 1));
-		const tail = new Uint8Array(32).fill(7);
-		const appended = new Uint8Array([...commitment, ...tail]);
-		const btc = { tag: fromHex('0588960d73d71901'), payload: new Uint8Array([0xa0, 0x8d, 0x06]) };
-		const node: OtsNode = { msg: commitment, attestations: [], ops: [{ op: { tag: 0xf0, arg: tail }, child: { msg: appended, attestations: [], ops: [{ op: { tag: 0x08 }, child: { msg: await sha(appended), attestations: [btc], ops: [] } }] } }] };
-		return new Response(serializeTimestamp(node), { status: 200 });
+		const truth = await truthAbout(commitment);
+		const node = await lies.get?.(cal, commitment, truth) ?? truth;
+		return node ? answer(node) : new Response('Pending', { status: 404 });
 	};
-	return { state, posted, gets, fetchFn };
+	return { state, lies, posted, gets, explorer, urls, redirects, fetchFn };
 }
 
 // ── requests, receipts, rows ──
@@ -142,7 +190,7 @@ const anchorQuery = (r: Record<string, string>) => `/v1/witness/anchor?${new URL
 const seededQuery = (n: number, session = 'seeded') => anchorQuery({ kid: KID, session_id: session, count: String(n), last_entry_hash: hashOf(n) });
 
 interface Statement extends Record<string, string> { batch: string; root: string; receipts: string; previous_batch_sha256: string; signature: string; created_at: string }
-interface AnchorProof { type: string; receipt: Record<string, string>; leaf_index: number; path: string[]; batch: Statement; ots: { status: string; bitcoin_heights: number[]; proof_base64: string | null } }
+interface AnchorProof { type: string; receipt: Record<string, string>; leaf_index: number; path: string[]; batch: Statement; ots: { status: string; bitcoin_heights: number[]; bitcoin_block_time?: string; proof_base64: string | null } }
 interface AnchorList { anchors: { batch: Statement; sha256: string; ots_status: string; bitcoin_heights: number[] }[]; next_after?: number }
 const list = async (after?: number | string): Promise<AnchorList> => (await call(`/v1/witness/anchors${after === undefined ? '' : `?after=${after}`}`)).json();
 const proofHolds = async (p: AnchorProof): Promise<boolean> =>
@@ -161,7 +209,7 @@ async function signatureHolds(o: Record<string, string>): Promise<boolean> {
 // index in the batch's list, and the root over that list.
 async function assertStoreSound(): Promise<{ batches: number; leaves: number }> {
 	const { results: a } = await db().prepare('SELECT * FROM witness_anchors ORDER BY batch').all<{ batch: number; statement: string; statement_sha256: string; receipts: number; leaves: string }>();
-	const { results: l } = await db().prepare('SELECT l.*, c.receipt_json FROM witness_anchor_leaves l JOIN witness_checkpoints c ON c.checkpoint_sha256 = l.checkpoint_sha256 ORDER BY l.batch, l.leaf_index').all<{ batch: number; leaf_index: number; receipt_json: string }>();
+	const { results: l } = await db().prepare('SELECT l.*, c.receipt_json, c.received_at FROM witness_anchor_leaves l JOIN witness_checkpoints c ON c.checkpoint_sha256 = l.checkpoint_sha256 ORDER BY l.batch, l.leaf_index').all<{ batch: number; leaf_index: number; receipt_json: string; received_at: string }>();
 	let prev = '';
 	for (const [i, row] of a.entries()) {
 		expect(row.batch, 'no gap').toBe(i + 1);
@@ -176,6 +224,7 @@ async function assertStoreSound(): Promise<{ batches: number; leaves: number }> 
 		expect(row.leaves).toBe((await Promise.all(entries.map((e) => sha(ZERO, e)))).map(hex).join(''));
 		expect(st.root).toBe(`sha256:${hex(await mth(entries))}`);
 		expect(st.receipts).toBe(String(row.receipts));
+		for (const x of mine) expect(st.created_at >= x.received_at, `batch ${row.batch} is not older than its receipts`).toBe(true);
 	}
 	const ots = await db().prepare('SELECT COUNT(*) AS n FROM witness_anchor_ots').first<{ n: number }>();
 	expect(ots!.n).toBe(a.length);
@@ -295,16 +344,17 @@ describe('witness anchors: a batch', () => {
 		expect(results.map((r) => r.checkpoint_sha256)).toEqual(['sha256:z-7', 'sha256:a-9', 'sha256:b-1', 'sha256:b-2']);
 	});
 
-	it('receipts issued before the feature are swept up 100 at a time, oldest first, and created_at says when', async () => {
+	it('receipts issued before the feature are swept up 100 a batch and three batches a run, oldest first, and created_at says when', async () => {
 		const start = Date.parse('2026-11-01T00:00:00.000Z');
-		await seed(Array.from({ length: 270 }, (_, i) => ({ n: i + 1, at: iso(start + i * HOUR) })));
+		await seed(Array.from({ length: 570 }, (_, i) => ({ n: i + 1, at: iso(start + i * HOUR) })));
 		const cal = calendars();
 		const runs = [];
 		for (let i = 0; i < 4; i++) runs.push(await job(cal.fetchFn, T0 + i * 10 * MIN));
-		expect(runs.map((r) => r.receipts)).toEqual([100, 100, 70, 0]);
-		expect(await assertStoreSound()).toEqual({ batches: 3, leaves: 270 });
-		const p = await (await call(seededQuery(101))).json() as AnchorProof;
-		expect(p).toMatchObject({ leaf_index: 0, batch: { batch: '2', created_at: iso(T0 + 10 * MIN) } });
+		expect(runs.map((r) => r.receipts)).toEqual([300, 270, 0, 0]);
+		expect(runs.map((r) => r.submitted)).toEqual([[1, 2, 3], [4, 5, 6], [], []]);
+		expect(await assertStoreSound()).toEqual({ batches: 6, leaves: 570 });
+		const p = await (await call(seededQuery(301))).json() as AnchorProof;
+		expect(p).toMatchObject({ leaf_index: 0, batch: { batch: '4', created_at: iso(T0 + 10 * MIN) } });
 		expect(await proofHolds(p)).toBe(true);
 	});
 
@@ -376,6 +426,75 @@ describe('witness anchors: nothing is skipped, doubled or left out of the count'
 		expect((await list()).anchors[0].ots_status).toBe('pending');
 	});
 
+	it('2,000 receipts from one party hold up another\'s for 8 runs, not 21, inside the request budget', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await seed(Array.from({ length: 2000 }, (_, i) => ({ n: i + 1, at: iso(T0 - 10 * MIN + i), session: 'flood' })));
+		await seed([{ n: 1, at: iso(T0 - MIN), session: 'victim' }]);
+		const cal = calendars();
+		const runs = [];
+		do {
+			runs.push(await job(cal.fetchFn, T0 + runs.length * 10 * MIN));
+		} while (runs.length < 25 && (await call(seededQuery(1, 'victim'))).status !== 200);
+		expect(runs.length).toBe(8);
+		// The fifth is the hourly upkeep run, which makes one batch.
+		expect(runs.map((r) => r.receipts)).toEqual([300, 300, 300, 300, 100, 300, 300, 101]);
+		for (const r of runs) expect(r.external_subrequests).toBeLessThanOrEqual(24);
+		expect(await assertStoreSound()).toEqual({ batches: 21, leaves: 2001 });
+	});
+
+	it('a run that starts while another is between two of its batches: one stops, each receipt is batched once, no gap', async () => {
+		await seed(Array.from({ length: 350 }, (_, i) => ({ n: i + 1, at: iso(T0 - 30 * MIN + i * 1000) })));
+		// The first run's second insert waits until the other run, which has read the
+		// store after the first batch, is about to insert the same batch.
+		let inserts = 0;
+		let open!: () => void;
+		const gate = new Promise<void>((r) => { open = r; });
+		let other!: ReturnType<typeof job>;
+		const cal = calendars();
+		const overlapped: typeof env = { ...testEnv, WITNESS_DB: new Proxy(db(), {
+			get(target, prop) {
+				if (prop === 'batch') return async (stmts: D1PreparedStatement[]) => {
+					if (stmts.length === 3) {
+						inserts++;
+						if (inserts === 2) { other = job(cal.fetchFn, T0 + 5, overlapped); await gate; }
+						if (inserts === 3) open();
+					}
+					return target.batch(stmts);
+				};
+				const v = Reflect.get(target, prop);
+				return typeof v === 'function' ? v.bind(target) : v;
+			},
+		}) };
+		const runs = [await job(cal.fetchFn, T0, overlapped), await other];
+		expect(runs.filter((r) => r.lost_race).length).toBe(1);
+		expect((await assertStoreSound()).leaves).toBe(runs[0].receipts + runs[1].receipts);
+		await job(cal.fetchFn, T0 + 10 * MIN);
+		expect(await assertStoreSound()).toEqual({ batches: 4, leaves: 350 });
+	});
+
+	it('created_at is never before a received_at: a receipt from a clock that runs ahead waits for a later run', async () => {
+		const cal = calendars();
+		await seed([{ n: 1, at: iso(T0) }, { n: 2, at: iso(T0 + 1) }, { n: 3, at: iso(T0 + 5_000) }]);
+		expect(await job(cal.fetchFn)).toMatchObject({ batch: 1, receipts: 1 });
+		expect(await assertStoreSound()).toEqual({ batches: 1, leaves: 1 });
+		expect(await job(cal.fetchFn, T0 + 10 * MIN)).toMatchObject({ batch: 2, receipts: 2 });
+		expect(await assertStoreSound()).toEqual({ batches: 2, leaves: 3 });
+		// Should a later one be selected all the same, nothing is signed.
+		await seed([{ n: 4, at: iso(T0 + HOUR) }]);
+		const unbounded = { ...testEnv, WITNESS_DB: new Proxy(db(), {
+			get(target, prop) {
+				if (prop === 'prepare') return (sql: string) => {
+					const st = target.prepare(sql);
+					return sql === witnessAnchorSql().select ? { bind: (from: string, _to: string, limit: number) => st.bind(from, '~', limit) } : st;
+				};
+				const v = Reflect.get(target, prop);
+				return typeof v === 'function' ? v.bind(target) : v;
+			},
+		}) };
+		await expect(job(cal.fetchFn, T0 + 20 * MIN, unbounded)).rejects.toThrow('before a receipt');
+		expect(await assertStoreSound()).toEqual({ batches: 2, leaves: 3 });
+	});
+
 	it('an insert that fails half-way stores nothing: no statement, no leaf, no gap', async () => {
 		await seed([{ n: 1, at: iso(T0 - 2 * MIN) }, { n: 2, at: iso(T0 - MIN) }]);
 		// The proof row for batch 1 exists already, so the third statement fails.
@@ -442,10 +561,10 @@ describe('witness anchors: calendars', () => {
 		expect(await job(cal.fetchFn, T0 + 160 * MIN)).toMatchObject({ upgraded: [], still_pending: 1, external_subrequests: 3 });
 		cal.state.confirmed = true;
 		expect((await job(cal.fetchFn, T0 + 170 * MIN)).upgraded, 'not the hourly slot').toEqual([]);
-		expect(await job(cal.fetchFn, T0 + 220 * MIN)).toMatchObject({ upgraded: [{ batch: 1, bitcoin_heights: [100000] }], external_subrequests: 1 });
+		expect(await job(cal.fetchFn, T0 + 220 * MIN)).toMatchObject({ upgraded: [{ batch: 1, bitcoin_heights: [100000] }], external_subrequests: 3 });
 		expect((await list()).anchors[0]).toMatchObject({ ots_status: 'complete', bitcoin_heights: [100000] });
 		const p = await (await call(seededQuery(1))).json() as AnchorProof;
-		expect(p.ots).toMatchObject({ status: 'complete', bitcoin_heights: [100000] });
+		expect(p.ots).toMatchObject({ status: 'complete', bitcoin_heights: [100000], bitcoin_block_time: BLOCK_TIME });
 		const ots = parseDetachedFile(new Uint8Array(await (await call('/v1/witness/anchors/1.ots')).arrayBuffer()));
 		expect(bitcoinHeights(ots.node)).toEqual([100000]);
 		expect(await (await call('/v1/witness/anchors/1.json')).text()).toBe(before);
@@ -471,8 +590,9 @@ describe('witness anchors: calendars', () => {
 		expect(run.still_pending).toBe(3);
 		cal.state.confirmed = true;
 		const next = await job(cal.fetchFn, T0 + 10 * HOUR + MIN, testEnv, true);
-		expect(next.external_subrequests).toBeLessThanOrEqual(24);
-		expect(next.upgraded.map((u) => u.batch)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+		// 12 resubmissions, 10 calendars, and 2 for the one block all ten are in.
+		expect(next.external_subrequests).toBe(24);
+		expect(next.upgraded.map((u) => u.batch)).toEqual(Array.from({ length: 10 }, (_, i) => i + 1));
 	});
 
 	it('a proof still pending after 48 hours is asked about once a day', async () => {
@@ -482,6 +602,128 @@ describe('witness anchors: calendars', () => {
 		const base = T0 + 72 * HOUR;
 		for (let h = 0; h < 24; h++) await job(cal.fetchFn, base + h * HOUR, testEnv, true);
 		expect(cal.gets.length).toBe(3);
+	});
+});
+
+describe('witness anchors: a calendar or an explorer that lies or breaks', () => {
+	const salt = enc.encode('made up');
+	const stored = async (batch = 1) => (await db().prepare('SELECT * FROM witness_anchor_ots WHERE batch = ?').bind(batch).first<{ status: string; proof: string | null; bitcoin_heights: string }>())!;
+	const storedNode = async () => parseDetachedFile(Uint8Array.from(atob((await stored()).proof!), (c) => c.charCodeAt(0))).node;
+	beforeEach(async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await seed([{ n: 1, at: iso(T0 - MIN) }]);
+	});
+
+	it('a Bitcoin attestation in an answer to POST /digest is dropped, a pending one beside it is kept, and the honest calendars complete the batch', async () => {
+		const cal = calendars();
+		cal.lies.post = async (c, d) => (c === CAL[0] ? chain(d, salt, [bitcoinAtt(1)]) : c === CAL[2] ? chain(d, salt, [bitcoinAtt(1), pendingAtt(c)]) : null);
+		await job(cal.fetchFn);
+		expect((await stored()).status).toBe('pending');
+		expect(bitcoinHeights(await storedNode())).toEqual([]);
+		expect(pendingAttestations(await storedNode()).map((p) => p.uri).sort()).toEqual([CAL[1], CAL[2]]);
+		expect(await job(cal.fetchFn, T0 + 3 * HOUR, testEnv, true)).toMatchObject({ upgraded: [], still_pending: 1 });
+		cal.state.confirmed = true;
+		expect((await job(cal.fetchFn, T0 + 4 * HOUR, testEnv, true)).upgraded).toEqual([{ batch: 1, bitcoin_heights: [HEIGHT] }]);
+		expect(bitcoinHeights(await storedNode())).toEqual([HEIGHT]);
+	});
+
+	it('answers with only a made-up block or an unreadable attestation are no answer: the batch is failed and submitted again', async () => {
+		const cal = calendars();
+		const trailing = { ...pendingAtt(CAL[1]), payload: new Uint8Array([...pendingAtt(CAL[1]).payload, 0]) };
+		const unreadable = { ...pendingAtt(CAL[2]), payload: new Uint8Array([200]) };
+		cal.lies.post = async (c, d) => chain(d, salt, [c === CAL[0] ? bitcoinAtt(1) : c === CAL[1] ? trailing : unreadable]);
+		expect((await job(cal.fetchFn)).submitted).toEqual([]);
+		expect(await stored()).toMatchObject({ status: 'failed', proof: null });
+		cal.lies.post = undefined;
+		expect((await job(cal.fetchFn, T0 + HOUR, testEnv, true)).submitted).toEqual([1]);
+	});
+
+	it('an upgrade whose merkle root is not the block\'s is dropped, the next calendar completes the batch, and the liar is asked once a run', async () => {
+		const cal = calendars();
+		await job(cal.fetchFn);
+		await seed([{ n: 2, at: iso(T0 + 9 * MIN) }]);
+		await job(cal.fetchFn, T0 + 10 * MIN);
+		cal.state.confirmed = true;
+		cal.lies.get = async (c, m) => (c === CAL[0] ? chain(m, salt, [bitcoinAtt(1)]) : null);
+		const run = await job(cal.fetchFn, T0 + 3 * HOUR, testEnv, true);
+		expect(run.upgraded).toEqual([{ batch: 1, bitcoin_heights: [HEIGHT] }, { batch: 2, bitcoin_heights: [HEIGHT] }]);
+		expect(cal.gets.filter((u) => u.startsWith(CAL[0])).length).toBe(1);
+		expect(bitcoinHeights(await storedNode())).toEqual([HEIGHT]);
+	});
+
+	it('a real height with the wrong root is refused too: the row stays as it was and a later run completes it', async () => {
+		const cal = calendars();
+		await job(cal.fetchFn);
+		const before = await stored();
+		cal.state.confirmed = true;
+		cal.lies.get = async (_c, m) => chain(m, salt, [bitcoinAtt(HEIGHT)]);
+		expect(await job(cal.fetchFn, T0 + 3 * HOUR, testEnv, true)).toMatchObject({ upgraded: [], still_pending: 1 });
+		expect(await stored()).toEqual(before);
+		const p = await (await call(seededQuery(1))).json() as AnchorProof;
+		expect(p.ots).toEqual({ status: 'pending', bitcoin_heights: [], proof_base64: before.proof });
+		cal.lies.get = undefined;
+		expect((await job(cal.fetchFn, T0 + 4 * HOUR, testEnv, true)).upgraded.length).toBe(1);
+	});
+
+	it('of an answer with a true and a false claim only the true one is stored; an answer with 300 claims costs two blocks', async () => {
+		const cal = calendars();
+		await job(cal.fetchFn);
+		cal.state.confirmed = true;
+		cal.lies.get = async (c, m, truth) => (c === CAL[0]
+			? chain(m, salt, Array.from({ length: 300 }, (_, i) => bitcoinAtt(i + 1)))
+			: { ...truth!, ops: [...truth!.ops, ...(await chain(m, salt, [bitcoinAtt(7)])).ops] });
+		const run = await job(cal.fetchFn, T0 + 3 * HOUR, testEnv, true);
+		expect(run.upgraded).toEqual([{ batch: 1, bitcoin_heights: [HEIGHT] }]);
+		expect(bitcoinHeights(await storedNode())).toEqual([HEIGHT]);
+		// alice: 1 and two blocks; the next calendar: 1 and at most two blocks.
+		expect(run.external_subrequests).toBeLessThanOrEqual(10);
+	});
+
+	it('the second explorer is read when the first is down or answers for another block; with neither the batch stays pending until a later run', async () => {
+		const cal = calendars();
+		await job(cal.fetchFn);
+		cal.state.confirmed = true;
+		cal.state.down = [...EXPLORERS];
+		const before = await stored();
+		expect(await job(cal.fetchFn, T0 + 3 * HOUR, testEnv, true)).toMatchObject({ upgraded: [], still_pending: 1 });
+		expect(await stored()).toEqual(before);
+		cal.state.down = [EXPLORERS[0]];
+		expect((await job(cal.fetchFn, T0 + 4 * HOUR, testEnv, true)).upgraded).toEqual([{ batch: 1, bitcoin_heights: [HEIGHT] }]);
+		const p = await (await call(seededQuery(1))).json() as AnchorProof;
+		expect(p.ots.bitcoin_block_time).toBe(BLOCK_TIME);
+
+		await seed([{ n: 2, at: iso(T0 + 5 * HOUR) }]);
+		const other = calendars();
+		await job(other.fetchFn, T0 + 5 * HOUR, testEnv, false);
+		other.state.confirmed = true;
+		const wrongBlock: Fetch = async (u, i) => (u.startsWith(`${EXPLORERS[0]}/block/`) ? Response.json({ id: blockHash(5), height: 5, merkle_root: 'a'.repeat(64), timestamp: 1 }) : other.fetchFn(u, i));
+		expect((await job(wrongBlock, T0 + 8 * HOUR, testEnv, true)).upgraded.map((u) => u.batch)).toEqual([2]);
+		expect(other.explorer.filter((u) => u.startsWith(EXPLORERS[1])).length).toBe(2);
+	});
+
+	it('only the public calendars\' own https origins are asked, whatever URL an answer names, and no redirect is followed', async () => {
+		const refused = [
+			'https://attacker.example', 'http://alice.btc.calendar.opentimestamps.org', 'https://alice.btc.calendar.opentimestamps.org.attacker.example',
+			'https://attacker.example/a.calendar.opentimestamps.org', 'https://a@attacker.example', 'https://attacker.example#.calendar.opentimestamps.org',
+			'https://evilcalendar.opentimestamps.org', 'https://calendar.opentimestamps.org', 'https://bob.btc.calendar.opentimestamps.org:8443',
+			'https://bob.btc.calendar.opentimestamps.org/x?', 'https://bob.btc.calendar.opentimestamps.org\n', 'https://127.0.0.1', '',
+		];
+		for (const [i, uri] of refused.entries()) {
+			const cal = calendars();
+			const at = T0 + (i + 1) * 24 * HOUR;
+			await seed([{ n: 100 + i, at: iso(at - MIN) }]);
+			cal.lies.post = async (c, d) => (c === CAL[0] ? chain(d, salt, [pendingAtt(uri)]) : null);
+			const { batch } = await job(cal.fetchFn, at, testEnv, false);
+			expect((await stored(batch!)).status).toBe('pending');
+			await job(cal.fetchFn, at + 3 * HOUR, testEnv, true);
+			expect(cal.gets.length, uri).toBeGreaterThanOrEqual(2);
+			expect(cal.urls.filter((u) => ![...CAL, ...EXPLORERS].some((o) => u.startsWith(`${o}/`))), uri).toEqual([]);
+			expect(cal.gets.filter((u) => u.startsWith(CAL[0])), uri).toEqual([]);
+			expect([...cal.redirects]).toEqual(['manual']);
+		}
+		for (const uri of refused) expect(isCalendar(uri), uri).toBe(false);
+		// The four a stock client's proof names (test/record.spec.ts, STOCK_OTS).
+		for (const uri of [...CAL, 'https://btc.calendar.catallaxy.com']) expect(isCalendar(uri), uri).toBe(true);
 	});
 });
 
@@ -655,6 +897,9 @@ describe('witness anchors: routes', () => {
 		const { signature: _s, ...signed } = (await list()).anchors[0].batch;
 		expect([...doc.anchors.statement.fields].sort()).toEqual(Object.keys(signed).sort());
 		expect(Object.keys(doc.anchors.routes).length).toBe(5);
+		expect(doc.anchors.statement.field_notes.receipts).toContain('Publishing these counts shows how many receipts the witness signs.');
+		expect(doc.anchors.does_not_show).toContain('a receipt whose received_at is much older than its batch must not be read as proof of the older date');
+		expect(doc.anchors.ots_status.complete).toMatch(/bitcoin_block_time.*the explorer's word: it is not part of what is signed/);
 		const wrong = doc.honest_limits.does_not_detect.at(-1) as string;
 		for (const s of ['omitting receipts from a query', 'false received_at', 'not yet in a confirmed batch rests on Headless Oracle\'s word']) expect(wrong).toContain(s);
 		expect(doc.submit.last_entry_hash_meaning).toContain('opaque to the witness');
@@ -745,11 +990,11 @@ describe('witness anchors: watchdog', () => {
 		expect(await anchorStep()).toContain(`a receipt of ${iso(NOW - 121 * MIN)} has no batch after 2h (newest batch: none)`);
 		await job(calendars().fetchFn, NOW);
 		expect(await anchorStep()).toBeNull();
-		// A backlog of 101: one batch in, one receipt left over.
-		await seed(Array.from({ length: 101 }, (_, i) => ({ n: 100 + i, at: iso(NOW + i) })));
+		// A backlog of 301: three batches in, one receipt left over.
+		await seed(Array.from({ length: 301 }, (_, i) => ({ n: 100 + i, at: iso(NOW + i) })));
 		await job(calendars().fetchFn, NOW + 3 * HOUR);
 		expect(await anchorStep(NOW + 3 * HOUR + 30 * MIN)).toBeNull();
-		expect(await anchorStep(NOW + 4 * HOUR + MIN)).toContain('has no batch after 2h (newest batch: 2');
+		expect(await anchorStep(NOW + 4 * HOUR + MIN)).toContain('has no batch after 2h (newest batch: 4');
 	});
 
 	it('names a batch whose proof is still open after 48 hours, and one no calendar has taken', async () => {

@@ -88,11 +88,12 @@ here is carried forward from an earlier stamp unverified.
 
 - **2026-12-22: witness-spec/0.7, receipt batches tied to Bitcoin (built, NOT deployed)**. Every
   receipt goes into a signed RFC 6962 batch (`runWitnessAnchorJob`, minute cron, minutes ending in
-  3, at most 100 receipts a run, upkeep at 43) stamped through `src/ots.ts`; tree in
+  3, 100 receipts a batch, up to 3 batches a run, upkeep at 43) stamped through `src/ots.ts`; tree in
   `src/rfc6962.ts`. Contract: `/v1/witness/spec` `anchors`. Rules: `witness_anchors` and
-  `witness_anchor_leaves` are insert-only and written in one `db.batch`; the job never touches
+  `witness_anchor_leaves` are insert-only and written in one `db.batch`; a batch is
+  `complete` only once its merkle root matched a block explorer's; the job never touches
   `witness_checkpoints` or a POST; every existing receipt gets a batch in the first runs. Suite
-  2463 -> 2491.
+  2463 -> 2501.
 - **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,
   fast-forward). deploy.yml run 50788009651, dispatched on Michael's word "Merge and deploy #58":
   live **`8f15ea13-1677-41cd-939d-b3a9ae4ace23`**, replacing `3883297a`; suite 2463, all three live
@@ -189,7 +190,7 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2491 main suite as of 2026-12-22 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2501 main suite as of 2026-12-22 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.

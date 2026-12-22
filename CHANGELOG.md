@@ -7,7 +7,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added (2026-12-22, not deployed)
-- Witness spec 0.7: every witness receipt, those issued earlier included, is put in a signed batch (an RFC 6962 tree, at most 100 receipts every ten minutes) whose SHA-256 is timestamped in Bitcoin through OpenTimestamps. `GET /v1/witness/anchor` proves one receipt; `GET /v1/witness/anchors` lists the statements, with `/<batch>.json`, `/<batch>.ots` and `/<batch>/leaves`. Receipts, signatures and every existing request and response are unchanged. Three new tables in `chirindo_witness` (`migrations-witness/0005_receipt_anchors.sql`, created on first use).
+- Witness spec 0.7: every witness receipt, those issued earlier included, is put in a signed batch (an RFC 6962 tree of at most 100 receipts, every ten minutes; up to three batches a run while more are waiting) whose SHA-256 is timestamped in Bitcoin through OpenTimestamps. `GET /v1/witness/anchor` proves one receipt; `GET /v1/witness/anchors` lists the statements, with `/<batch>.json`, `/<batch>.ots` and `/<batch>/leaves`. Receipts, signatures and every existing request and response are unchanged. Three new tables in `chirindo_witness` (`migrations-witness/0005_receipt_anchors.sql`, created on first use).
+- A batch is `complete` only when the merkle root its proof ends in equals the one a public block explorer (blockstream.info, else mempool.space) gives for that block; `ots.bitcoin_block_time` in the anchor proof is that block's time. A calendar's claim that does not match is dropped and the other calendars are still asked, a Bitcoin attestation in an answer to a submission is ignored, and only the public calendars' own https hosts are asked.
+- A batch's `created_at` is never earlier than a `received_at` in it: a receipt stamped by a clock that runs ahead waits for a later run.
 - The watchdog names `watchdog_witness_anchors` on `/record` when a receipt has had no batch for two hours, or a batch's proof is open after 48.
 
 ### Changed (2026-12-21, deployed `8f15ea13`)

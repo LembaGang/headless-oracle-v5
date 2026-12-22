@@ -1,9 +1,9 @@
 -- Migration 0005 (chirindo_witness) — receipt batches tied to Bitcoin (witness spec v0.7)
 --
 -- Every ten minutes the witness puts the receipts that have no batch yet, at
--- most 100, into one RFC 6962 tree, signs a statement about its root and
--- timestamps the statement's SHA-256 with OpenTimestamps (witness-log/1,
--- section 4).
+-- most 100, into one RFC 6962 tree (up to three such batches while more are
+-- waiting), signs a statement about its root and timestamps the statement's
+-- SHA-256 with OpenTimestamps (witness-log/1, section 4).
 --
 -- witness_anchors and witness_anchor_leaves are insert-only and are written
 -- together in one db.batch() transaction. The two primary keys carry the
@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS witness_anchor_ots (
   batch           INTEGER PRIMARY KEY,
   status          TEXT NOT NULL,      -- 'failed' (no calendar holds it) | 'pending' | 'complete'
   proof           TEXT,               -- base64 of the .ots file, NULL while no calendar holds it
-  bitcoin_heights TEXT NOT NULL,      -- JSON array of block heights
+  bitcoin_heights TEXT NOT NULL,      -- JSON array: the height of the block whose merkle root the proof matched
+  bitcoin_block_time TEXT,            -- that block's time as the explorer gave it, ISO 8601, NULL until complete
   created_at      TEXT NOT NULL,      -- the batch's created_at
   submitted_at    TEXT,               -- when a calendar first took it
   updated_at      TEXT NOT NULL,
