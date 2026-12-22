@@ -789,7 +789,7 @@ describe('witness: GET /v1/witness/spec', () => {
 		expect(doc.honest_limits.does_not_detect.length).toBe(5);
 		expect(doc.version).toBe('witness-spec/0.7');
 		// CHANGED (0.7, per-key allowance): was "Once 2,000 (a launch limit".
-		expect(doc.submit.daily_cap).toContain('each kid can store 1,000 new checkpoints per UTC day');
+		expect(doc.submit.daily_cap).toContain('each kid can store 600 new checkpoints per UTC day');
 		expect(doc.submit.daily_cap).toContain('The safety limit is 5,000 new checkpoints per UTC day over all anonymous callers together (a launch limit).');
 		expect(doc.query.query_sql).toContain('(count, last_entry_hash) > (?, ?)');
 		expect(doc.honest_limits.storage_ceiling).toBe('The witness store is a database with a fixed size ceiling and rows are never deleted. If it fills, new checkpoints are refused with 503 until capacity is added; checkpoints already stored stay readable.');
@@ -1176,16 +1176,16 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 		return { seen, env: { ...testEnv, WITNESS_DB: { prepare: (sql: string) => wrap(sql, real.prepare(sql)) } } };
 	}
 
-	it('the 1,000th checkpoint of a key is stored, its next is 429 quota_exceeded, and another key is still stored', async () => {
+	it('the 600th checkpoint of a key is stored, its next is 429 quota_exceeded, and another key is still stored', async () => {
 		const busy = await makeIdentity();
-		await setUsage(`key:${busy.kid}`, 999);
+		await setUsage(`key:${busy.kid}`, 599);
 		expect((await send(busy, 1)).status).toBe(201);
-		expect(await usage(`key:${busy.kid}`)).toBe(1000);
+		expect(await usage(`key:${busy.kid}`)).toBe(600);
 		const res = await send(busy, 2);
 		expect(res.status).toBe(429);
 		const body = await res.json() as Record<string, unknown>;
 		expect(body.error).toBe('quota_exceeded');
-		expect(body.message).toBe("This log key's free allowance of 1,000 new checkpoints per UTC day is used. It resets at 00:00 UTC.");
+		expect(body.message).toBe("This log key's free allowance of 600 new checkpoints per UTC day is used. It resets at 00:00 UTC.");
 		expect(body.upgrade).toMatchObject({ plans: [{ plan: 'custody_90d' }, { plan: 'custody_1y' }] });
 		const now = new Date();
 		const toMidnight = (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000;
@@ -1200,7 +1200,7 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 
 	it('a key over its allowance adds nothing to the count over all anonymous callers, in this isolate or a new one', async () => {
 		const busy = await makeIdentity();
-		await setUsage(`key:${busy.kid}`, 1000);
+		await setUsage(`key:${busy.kid}`, 600);
 		await setUsage('anon', 7);
 		expect((await send(busy, 1)).status).toBe(429);
 		clearWitnessSchemaCache(); // a new isolate remembers nothing
@@ -1234,7 +1234,7 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 		const cp = await makeCheckpoint(id);
 		const first = await postCheckpoint(id, cp);
 		expect(first.status).toBe(201);
-		for (const [pool, n] of [[`key:${id.kid}`, 1000], ['anon', 5000]] as const) {
+		for (const [pool, n] of [[`key:${id.kid}`, 600], ['anon', 5000]] as const) {
 			await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
 			clearWitnessSchemaCache();
 			await setUsage(pool, n);
@@ -1250,7 +1250,7 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 	it('a refusal is cheap: once an isolate knows a limit is reached it writes nothing to D1, for a key it has never seen too', async () => {
 		const m = meteredEnv();
 		const busy = await makeIdentity();
-		await setUsage(`key:${busy.kid}`, 1000);
+		await setUsage(`key:${busy.kid}`, 600);
 		expect((await send(busy, 1, {}, m.env)).status).toBe(429);
 		expect(m.seen.written).toBe(1);
 		expect((await send(busy, 2, {}, m.env)).status).toBe(429);
@@ -1278,12 +1278,12 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 
 	it('with Witness-Spec: 0.6 a key over its allowance gets the 402 challenge, not the 429, and the shared count is untouched', async () => {
 		const id = await makeIdentity();
-		await setUsage(`key:${id.kid}`, 1000);
+		await setUsage(`key:${id.kid}`, 600);
 		const res = await send(id, 1, V06);
 		expect(res.status).toBe(402);
 		const body = await res.json() as { error: string; message: string; accepts: { maxAmountRequired: string }[] };
 		expect(body.error).toBe('payment_required');
-		expect(body.message).toContain("This log key's free allowance of 1,000 new checkpoints per UTC day is used.");
+		expect(body.message).toContain("This log key's free allowance of 600 new checkpoints per UTC day is used.");
 		expect(body.accepts.map((a) => a.maxAmountRequired)).toEqual(['1000']);
 		expect(await usage('anon')).toBeNull();
 	});
@@ -1299,14 +1299,14 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 			llms: await get('/llms.txt'), llmsFull: await get('/llms-full.txt'), agent: await get('/.well-known/agent.json'), tools: await mcp('tools/list'),
 		};
 		for (const [name, text] of Object.entries(surfaces)) {
-			expect(text, name).toMatch(/1,000 (free )?new checkpoints/);
+			expect(text, name).toMatch(/600 (free )?new checkpoints/);
 			expect(text, name).toContain('5,000');
 			expect(text, name).toMatch(/log key/);
 			expect(text, name).not.toMatch(/shared (anonymous )?pool|anonymous pool|free pool|anonymous daily cap|shared by every anonymous/i);
 			expect(text, name).not.toContain('2,000 new');
 		}
 		const tiers = (JSON.parse(surfaces.pricing) as { tiers: Record<string, unknown>[] }).tiers;
-		expect(tiers.find((t) => t.id === 'witness_free')).toMatchObject({ checkpoints_per_day: 1000, counted_per: 'log key (kid)', safety_limit_per_day: 5000 });
+		expect(tiers.find((t) => t.id === 'witness_free')).toMatchObject({ checkpoints_per_day: 600, counted_per: 'log key (kid)', safety_limit_per_day: 5000 });
 	});
 });
 

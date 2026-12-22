@@ -93,7 +93,7 @@ here is carried forward from an earlier stamp unverified.
   `witness_anchor_leaves` are insert-only and written in one `db.batch`; a batch is
   `complete` only once its merkle root matched a block explorer's; the job never touches
   `witness_checkpoints` or a POST; every existing receipt gets a batch in the first runs. Free use
-  is counted per log key: `WITNESS_KEY_DAILY_FREE` 1,000 a UTC day (429), then `WITNESS_DAILY_CAP`
+  is counted per log key: `WITNESS_KEY_DAILY_FREE` 600 a UTC day (429), then `WITNESS_DAILY_CAP`
   5,000 over all anonymous callers (503); the D1 row arithmetic is beside the constants. Suite
   2463 -> 2509.
 - **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,

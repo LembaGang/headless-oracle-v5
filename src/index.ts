@@ -5892,7 +5892,10 @@ const WITNESS_KEY_HEADER          = /^Bearer ho_live_[0-9a-f]{64}$/;
 // Free use: new anonymous checkpoints per log key (kid) per UTC day, so one busy
 // caller cannot use up another's. A key costs nothing to make, so this shares the
 // service out between honest callers; it does not stop somebody who makes many.
-const WITNESS_KEY_DAILY_FREE      = 1_000;
+// 600, because `chirindo witness` asks for at most 520 a day for one log (40 at
+// once, then one every 3 minutes), each covering any number of entries. It stays
+// below the 1,000 a day of the smallest Evidence plan.
+const WITNESS_KEY_DAILY_FREE      = 600;
 // The safety limit over all anonymous callers together, so that they cannot use up
 // the rows the Workers Free plan allows (D1 Free: 100,000 written per day across
 // the account). Rows written by one new anonymous checkpoint, as D1 counts them
