@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added (2026-12-22, not deployed)
+- Witness spec 0.7: every witness receipt, those issued earlier included, is put in a signed batch (an RFC 6962 tree, at most 100 receipts every ten minutes) whose SHA-256 is timestamped in Bitcoin through OpenTimestamps. `GET /v1/witness/anchor` proves one receipt; `GET /v1/witness/anchors` lists the statements, with `/<batch>.json`, `/<batch>.ots` and `/<batch>/leaves`. Receipts, signatures and every existing request and response are unchanged. Three new tables in `chirindo_witness` (`migrations-witness/0005_receipt_anchors.sql`, created on first use).
+- The watchdog names `watchdog_witness_anchors` on `/record` when a receipt has had no batch for two hours, or a batch's proof is open after 48.
+
 ### Changed (2026-12-21, deployed `8f15ea13`)
 - L-04 `blocked_on_billing` reads GitHub Actions run and job details instead of check-run annotations. The watchdog token is fine-grained and GitHub offers fine-grained tokens no Checks permission, so the annotation read could never succeed. A watched step is shown as blocked on billing only when the newest run failed and every non-skipped job on it never started: failed with no steps, no runner, within 60 seconds. Anything else, or an answer that cannot be read, leaves the step failed as before. The `/record` sentence and the founder mail now describe that signal instead of the billing message.
 

@@ -4,6 +4,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { createClient } from '@supabase/supabase-js';
 import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, parseDetachedFile, bitcoinHeights, type OtsUpgradeResult } from './ots';
+import { merkleLeaf, merkleRoot, merklePath } from './rfc6962';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
 // L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
 import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
@@ -5885,8 +5886,9 @@ const WITNESS_ACCT_RATE_LIMIT_PER_MIN = 600;
 const WITNESS_KEY_HEADER          = /^Bearer ho_live_[0-9a-f]{64}$/;
 // A launch limit while the account is on the Workers Free plan (D1 Free: 100,000
 // rows written per day across the account, 500 MB per database; one witness
-// insert writes about 4 rows and 1.6 KB). Raise it here after a plan upgrade;
-// every served mention of the cap derives from this constant.
+// insert writes about 4 rows and 1.6 KB, and its batch 1 row more). Raise it
+// here after a plan upgrade; every served mention of the cap derives from this
+// constant.
 const WITNESS_DAILY_CAP           = 2_000;
 const WITNESS_PAGE_SIZE           = 500;
 const WITNESS_RECEIPT_TYPE        = 'witness.checkpoint/1';
@@ -5904,6 +5906,49 @@ const WITNESS_B64U_64             = /^[A-Za-z0-9_-]{86}$/;
 const WITNESS_HASH                = /^sha256:[0-9a-f]{64}$/;
 const WITNESS_TS                  = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const WITNESS_AFTER               = /^\d+:sha256:[0-9a-f]{64}$/;
+
+// Receipt batches (v0.7); the job is runWitnessAnchorJob.
+const WITNESS_ANCHOR_TYPE       = 'witness.anchor/1';
+const WITNESS_ANCHOR_PROOF_TYPE = 'witness.anchor-proof/1';
+const WITNESS_ANCHOR_TREE       = 'rfc6962-sha256';
+// The signed fields, in the order /v1/witness/spec lists them.
+const WITNESS_ANCHOR_FIELDS = [
+	'type', 'witness', 'batch', 'tree', 'receipts', 'root', 'previous_batch_sha256', 'created_at', 'public_key_id',
+];
+// The job runs in the minutes that end in 3. One of the six runs in an hour also
+// does the upkeep: at minute 43, when neither the watchdog (7) nor a GitHub
+// dispatch (17, 23, 47, each up to two minutes late) shares the invocation.
+const WITNESS_ANCHOR_EVERY_MIN     = 10;
+const WITNESS_ANCHOR_MINUTE        = 3;
+const WITNESS_ANCHOR_UPKEEP_MINUTE = 43;
+// Receipts per batch. Workers Free gives an invocation 10 ms of CPU. Measured in
+// Node 22 on 2026-12-22, hashing 250 receipts and signing took about 12 ms in a
+// new process and 4 ms in a warm one; 100 is well inside the limit even in a new
+// isolate, and a run stopped for CPU before its insert would only meet the same
+// batch again. 100 every ten minutes is 14,400 receipts a day.
+const WITNESS_ANCHOR_MAX_RECEIPTS  = 100;
+// External fetches one run may make. Workers Free allows an invocation 50, and
+// the minute cron's other jobs make about 6 at most (halt monitor 2, halt feed
+// 1, self-ping 1, dispatcher 2), so 24 leaves more than half unused. It is enough
+// to keep up: at most 6 batches an hour are made, and asking about one costs at
+// most 3 requests, 18 an hour, beside the 3 this run's own submission takes.
+const WITNESS_ANCHOR_EXTERNAL_BUDGET = 24;
+// Of that, at most this many go to batches no calendar took (4 of them), so a
+// backlog after a calendar outage cannot stop the upgrades.
+const WITNESS_ANCHOR_RESUBMIT_BUDGET = 12;
+// A proof is not worth asking about until the calendars have had time to commit
+// it. After two days it is asked about once a day, not hourly, so a proof the
+// calendars lost cannot use up the budget; the watchdog names it.
+const WITNESS_ANCHOR_UPGRADE_MIN_AGE_MS = 2 * 3600_000;
+const WITNESS_ANCHOR_PENDING_ALARM_MS   = 48 * 3600_000;
+const WITNESS_ANCHOR_UNBATCHED_ALARM_MS = 2 * 3600_000;
+// How far before the newest batched received_at each run looks again. A POST
+// reads received_at, makes at most three D1 calls and then its row lands, so a
+// receipt can appear after one with a later received_at. D1 stops a query after
+// 30 seconds, so 15 minutes is far beyond the longest such delay.
+const WITNESS_ANCHOR_LOOKBACK_MS = 15 * 60_000;
+const WITNESS_ANCHORS_PAGE_SIZE  = 100;
+const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
 
 // One counter row per (UTC day, pool), pool being 'anon' or an account_id.
 // Run only when a POST is about to store a new row; it returns the count
@@ -5944,12 +5989,13 @@ let _witnessOverLimitDay = '';
 // per-test D1 instance does not keep a table the memo thinks exists.
 export function clearWitnessSchemaCache(): void {
 	_witnessSchemaEnsuredPromise = null;
+	_witnessAnchorSchemaPromise = null;
 	_witnessOverLimit = new Set<string>();
 	_witnessOverLimitDay = '';
 }
 
-// Mirrors migrations-witness/0001_witness_checkpoints.sql and
-// 0002_accounts_and_usage.sql. Keep them in step.
+// Mirrors migrations-witness/0001 to 0005 (0005 through
+// ensureWitnessAnchorSchema). Keep them in step.
 export async function ensureWitnessSchema(env: Env): Promise<void> {
 	if (!env.WITNESS_DB) return;
 	if (_witnessSchemaEnsuredPromise) return _witnessSchemaEnsuredPromise;
@@ -6018,6 +6064,12 @@ export async function ensureWitnessSchema(env: Env): Promise<void> {
 				PRIMARY KEY (day, pool)
 			)`,
 		).run();
+		// 0005: the receipt batches. A checkpoint POST needs none of these tables,
+		// so failing to create them is logged and never fails it; the batch job and
+		// its routes ensure them again for themselves.
+		await ensureWitnessAnchorSchema(env).catch((err: unknown) => {
+			console.error(`WITNESS_ANCHOR_SCHEMA_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+		});
 	})().catch((err) => {
 		_witnessSchemaEnsuredPromise = null;
 		throw err;
@@ -6145,10 +6197,11 @@ async function verifyWitnessSubmission(body: Record<string, unknown>): Promise<W
 // Machine-readable copy of spec sections 2–4 and 6, served at /v1/witness/spec.
 const WITNESS_SPEC_DOC = {
 	name:    'Headless Oracle checkpoint witness',
-	version: 'witness-spec/0.6.1',
+	version: 'witness-spec/0.7',
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. The request header stays Witness-Spec: 0.6; receipts and every existing request and response are unchanged.',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6172,6 +6225,7 @@ const WITNESS_SPEC_DOC = {
 			{ order: 6, error: 'bad_signature', rule: 'Strict RFC 8032 Ed25519 verification of the 64 bytes obtained by base64url-decoding checkpoint.sig (not hex), over the UTF-8 JCS bytes of the checkpoint without sig. For this flat object JCS equals JSON.stringify with keys sorted and no whitespace.' },
 		],
 		check_failure: 'Checks run in order and fail closed on the first failure: 400 for every check except the key check (order 1.5), whose codes its rule lists. The body\'s error member is the code; other members may be present. Every 4xx carries docs, a link to this spec.',
+		last_entry_hash_meaning: 'last_entry_hash is opaque to the witness: it checks the format and never what the hash was made from. The writer\'s rule decides that. A session_id that begins with "wl1-" says the writer used the witness-log/1 rule: the hash is the RFC 6962 (SHA-256) tree root over the first count entries of a plain log. The witness does not check that the rule was followed.',
 		identity: 'A checkpoint\'s identity is (kid, session_id, count, last_entry_hash); ts and sig are not part of it.',
 		responses: {
 			'201': 'A new checkpoint was stored; the body is its new receipt.',
@@ -6277,15 +6331,56 @@ const WITNESS_SPEC_DOC = {
 		signing: 'All fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. For a flat object whose values are all strings these bytes are identical to RFC 8785 JCS, so a verifier may use either.',
 		public_key: 'Take public_key (hex, 32 raw bytes) of the keys[] entry in GET https://api.headlessoracle.com/v5/keys whose key_id equals public_key_id, and pin it.',
 	},
+	anchors: {
+		what: `Every ten minutes the receipts that have no batch yet, at most ${WITNESS_ANCHOR_MAX_RECEIPTS}, oldest first, go into one Merkle tree. The witness signs a statement about its root, and the SHA-256 of that statement is submitted to the public OpenTimestamps calendars, which commit it to Bitcoin, usually within hours. Receipts issued before 0.7 were batched the same way when it was deployed; created_at says when.`,
+		statement: {
+			type:   WITNESS_ANCHOR_TYPE,
+			fields: WITNESS_ANCHOR_FIELDS,
+			field_notes: {
+				type:                  '"witness.anchor/1". A verifier checks type first, so a statement is never read as a receipt.',
+				batch:                 'The batch\'s number as a decimal string, from 1 with no gaps.',
+				tree:                  '"rfc6962-sha256": RFC 6962 section 2.1. A leaf is SHA-256(0x00 || the RFC 8785 (JCS) bytes of the full receipt, signature included); a node is SHA-256(0x01 || left || right).',
+				receipts:              'How many receipts the batch holds, as a decimal string, at least 1.',
+				root:                  'sha256:<lowercase hex of the tree\'s root>.',
+				previous_batch_sha256: 'sha256:<lowercase hex SHA-256 of the previous statement\'s bytes>, or "" for batch 1.',
+				created_at:            'ISO-8601 UTC: when the batch was made, by the witness\'s clock.',
+				public_key_id:         'The id of the Headless Oracle signing key, as in the receipt.',
+				signature:             'Lowercase hex, 128 chars.',
+			},
+			all_values_are_strings: true,
+			signing: 'The receipt rule: all fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex.',
+			bytes:   'The statement\'s bytes are the JCS bytes of the object with its signature. Their SHA-256 is what is timestamped.',
+		},
+		routes: {
+			'GET /v1/witness/anchor?kid=&session_id=&count=&last_entry_hash=': 'The proof for one receipt. 200 { type: "witness.anchor-proof/1", receipt, leaf_index, path, batch, ots: { status, bitcoin_heights, proof_base64 } }; 202 { status: "not_anchored_yet", retry_after_seconds } with Retry-After while the receipt has no batch; 404 no_receipt.',
+			'GET /v1/witness/anchors?after=<batch>': `Statements in order, at most ${WITNESS_ANCHORS_PAGE_SIZE}: { anchors: [{ batch, sha256, ots_status, bitcoin_heights }], next_after? }. next_after is present only when more exist.`,
+			'GET /v1/witness/anchors/<batch>.json': 'The statement\'s exact bytes. 404 no_batch.',
+			'GET /v1/witness/anchors/<batch>.ots': 'The OpenTimestamps proof for those bytes, named <batch>.json.ots so that `ots verify <batch>.json.ots` finds <batch>.json beside it. 404 no_batch; 404 no_proof while no calendar has taken the batch.',
+			'GET /v1/witness/anchors/<batch>/leaves': '{ batch, leaves: ["sha256:<hex>", ...] } in leaf order. 404 no_batch.',
+		},
+		errors: 'A missing or malformed parameter is 400 bad_request, another method 405, a store failure 503 witness_unavailable. Public, no auth, under the same rate limit as GET of checkpoints.',
+		ots_status: {
+			pending:  'A calendar took the batch and Bitcoin does not hold it yet as far as the witness has read. It rests on the calendars\' word.',
+			complete: 'The proof ends in a Bitcoin block at each height in bitcoin_heights. That is a claim until the merkle root the proof ends in is compared with that block\'s header.',
+			failed:   'No calendar has taken the batch, or it was made a moment ago and is being submitted. proof_base64 is null. It is submitted again every hour.',
+		},
+		verify: [
+			'Verify the receipt and the statement under the pinned key, and check both types.',
+			'Hash the receipt as a leaf, recompute the root from it, leaf_index, receipts and path (RFC 9162 section 2.1.3.2), and require it to equal root.',
+			'Check that the .ots file commits to the SHA-256 of the statement\'s bytes, then compare the merkle root it ends in with the header of the Bitcoin block it names. Only then does the receipt reach Bitcoin; until then say "claims block N".',
+		],
+		shows:         'A receipt in a confirmed batch existed before that block was mined, whoever holds the witness\'s key today. A receipt made later cannot be fitted into a confirmed batch, and a saved proof still checks if the witness is gone.',
+		does_not_show: 'That the witness returned every receipt it issued, or that received_at is exact: the block shows only that the receipt is not newer than it.',
+	},
 	honest_limits: {
-		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key. It does not prove who controls the key, that the records are true, or that they were written at the times they carry.',
+		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key, except that once its batch is confirmed in Bitcoin (see anchors) it is also shown to have existed before that block. It does not prove who controls the key, that the records are true, or that they were written at the times they carry.',
 		what_it_adds: 'A cut-off tail, or a rewrite by the key holder (edit, delete or reorder, then re-sign and re-link), of any history up to the last witnessed checkpoint, made after that checkpoint was witnessed, is detected when the chain is compared with the witness\'s receipts. Edits, reordering, and deletions other than cutting off the tail, made by anyone without the signing key, are already detected by the chain and its signatures, with no witness. Cutting off the tail is not detected by the chain alone, whoever does it.',
 		does_not_detect: [
 			'Records after the last witnessed checkpoint, which can be cut off or rewritten undetectably.',
 			'A history rewritten before it was first witnessed (compare received_at with the records\' ts: that gap is the exposure window).',
 			'A session the operator never presents, because the verifier looks up only the session_id of the chain it was given, and a rewrite under a new session_id or a new key starts with no receipts.',
 			'Unwitnessed periods: a failed checkpoint never blocks a tool call, a killed process writes no final checkpoint, and because the witness accepts checkpoints from anyone without an account, anyone can use up the rate limit or the daily cap and leave other operators\' checkpoints unwitnessed until it resets.',
-			'A wrong witness: nothing here lets a verifier detect Headless Oracle omitting receipts from a query, signing a false received_at, losing stored rows, or the theft of its signing key; receipts are not kept in a public append-only log with consistency proofs.',
+			'A wrong witness, in these ways. Nothing here lets a verifier detect Headless Oracle omitting receipts from a query or never batching one. A false received_at is not detected if it is off by no more than the time between the receipt and its batch, normally minutes; a larger backdating shows only as a batch made long after the received_at it holds, which is also what an outage looks like, and what every receipt issued before batch 1 looks like. Losing stored rows shows only to someone who kept the receipt, its proof or its batch\'s leaves. A receipt that is not yet in a confirmed batch rests on Headless Oracle\'s word, and whoever steals its signing key can sign new receipts, but cannot fit one into a batch already confirmed. The batches are chained and public, but there is no independent copy of them, so save the ones you rely on.',
 		],
 		honest_cases_that_verify_tampered: [
 			'A chain file exported before its session ended verifies TAMPERED once later checkpoints are witnessed, because it looks truncated; verify the complete session file.',
@@ -6491,6 +6586,406 @@ export async function runWitnessPaymentSweep(env: Env, now: Date = new Date()): 
 	return health;
 }
 
+// ─── Receipt batches tied to Bitcoin (witness spec v0.7, witness-log/1 §4) ──
+// Every ten minutes the receipts that have no batch yet go into one RFC 6962
+// tree. The witness signs a statement about its root and the statement's SHA-256
+// is submitted to the OpenTimestamps calendars. The job runs from the minute
+// cron only: a checkpoint POST neither calls it nor waits for it.
+// Receipts in a received_at range that have no batch, oldest first. The
+// received_at index bounds the scan: it reads the range's rows (measured: two
+// per receipt) and nothing outside it, however large the table is.
+const WITNESS_ANCHOR_SELECT_SQL =
+	`SELECT c.checkpoint_sha256, c.received_at, c.receipt_json FROM witness_checkpoints AS c
+	 WHERE c.received_at >= ? AND c.received_at < ?
+	   AND NOT EXISTS (SELECT 1 FROM witness_anchor_leaves AS l WHERE l.checkpoint_sha256 = c.checkpoint_sha256)
+	 ORDER BY c.received_at, c.kid, c.session_id, c.count, c.last_entry_hash LIMIT ?`;
+// Later than any ISO timestamp.
+const WITNESS_ANCHOR_NO_UPPER_BOUND = '~';
+
+const WITNESS_ANCHOR_INSERT_SQL =
+	`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, high_water, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`;
+// One bound parameter for the whole batch (D1 allows about 100 per statement):
+// a JSON array of checkpoint_sha256 values, whose position is the leaf index.
+// Rows written: 1 per receipt, since the table has no rowid and no second index.
+// A batch adds 6 more from its insert to its confirmed proof (measured: the
+// statement, the proof row, and two updates of that row and its index entry), at
+// most 144 times a day.
+const WITNESS_ANCHOR_LEAVES_SQL =
+	`INSERT INTO witness_anchor_leaves (checkpoint_sha256, batch, leaf_index) SELECT value, ?, key FROM json_each(?)`;
+
+// The queries above, for tests that measure their cost (see witnessSql).
+export function witnessAnchorSql(): { select: string; insertAnchor: string; insertLeaves: string } {
+	return { select: WITNESS_ANCHOR_SELECT_SQL, insertAnchor: WITNESS_ANCHOR_INSERT_SQL, insertLeaves: WITNESS_ANCHOR_LEAVES_SQL };
+}
+
+let _witnessAnchorSchemaPromise: Promise<void> | null = null;
+
+// Mirrors migrations-witness/0005_receipt_anchors.sql. Keep them in step.
+async function ensureWitnessAnchorSchema(env: Env): Promise<void> {
+	if (_witnessAnchorSchemaPromise) return _witnessAnchorSchemaPromise;
+	const db = env.WITNESS_DB!;
+	_witnessAnchorSchemaPromise = db.batch([
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchors (
+				batch            INTEGER PRIMARY KEY CHECK (batch >= 1),
+				statement        TEXT NOT NULL,
+				statement_sha256 TEXT NOT NULL,
+				receipts         INTEGER NOT NULL,
+				leaves           TEXT NOT NULL,
+				high_water       TEXT NOT NULL,
+				created_at       TEXT NOT NULL
+			)`,
+		),
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchor_leaves (
+				checkpoint_sha256 TEXT PRIMARY KEY,
+				batch             INTEGER NOT NULL,
+				leaf_index        INTEGER NOT NULL
+			) WITHOUT ROWID`,
+		),
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchor_ots (
+				batch           INTEGER PRIMARY KEY,
+				status          TEXT NOT NULL,
+				proof           TEXT,
+				bitcoin_heights TEXT NOT NULL,
+				created_at      TEXT NOT NULL,
+				submitted_at    TEXT,
+				updated_at      TEXT NOT NULL,
+				detail          TEXT
+			)`,
+		),
+		db.prepare(`CREATE INDEX IF NOT EXISTS idx_witness_anchor_open ON witness_anchor_ots (status, batch) WHERE status != 'complete'`),
+	]).then(() => undefined).catch((err) => {
+		_witnessAnchorSchemaPromise = null;
+		throw err;
+	});
+	return _witnessAnchorSchemaPromise;
+}
+
+interface WitnessAnchorCandidate { checkpoint_sha256: string; received_at: string; receipt_json: string }
+
+async function selectUnbatched(db: D1Database, from: string, to: string, limit: number): Promise<WitnessAnchorCandidate[]> {
+	const { results } = await db.prepare(WITNESS_ANCHOR_SELECT_SQL).bind(from, to, limit).all<WitnessAnchorCandidate>();
+	return results ?? [];
+}
+
+// Where a run starts looking: just before the newest received_at any batch holds.
+function witnessAnchorFloor(highWater: string | null): string {
+	return highWater === null ? '' : new Date(Date.parse(highWater) - WITNESS_ANCHOR_LOOKBACK_MS).toISOString();
+}
+
+// The look-back rests on a bound on how late a row can land. This does not: once
+// an hour one past UTC day of receipts is checked for any that no batch holds, so
+// a receipt the look-back missed for any reason (a row restored by hand, say)
+// still gets a batch. The hour picks the day out of the next power of two, so the
+// order holds while the store grows and every day comes round (about three weeks
+// for a year of receipts). It reads at most one day's receipts.
+async function selectMissedOnPastDay(db: D1Database, floor: string, now: Date): Promise<WitnessAnchorCandidate[]> {
+	const first = await db.prepare(`SELECT MIN(received_at) AS t FROM witness_checkpoints`).first<{ t: string | null }>();
+	if (!first?.t || first.t >= floor) return [];
+	const dayMs = 86_400_000;
+	const firstDay = Math.floor(Date.parse(first.t) / dayMs);
+	const days = Math.floor(Date.parse(floor) / dayMs) - firstDay + 1;
+	let cycle = 1;
+	while (cycle < days) cycle *= 2;
+	const pick = Math.floor(now.getTime() / 3600_000) % cycle;
+	if (pick >= days) return [];
+	const from = (firstDay + pick) * dayMs;
+	const to = new Date(from + dayMs).toISOString();
+	return selectUnbatched(db, new Date(from).toISOString(), to < floor ? to : floor, WITNESS_ANCHOR_MAX_RECEIPTS);
+}
+
+export interface WitnessAnchorRunResult {
+	batch:                number | null;
+	receipts:             number;
+	lost_race:            boolean;
+	submitted:            number[];
+	upgraded:             { batch: number; bitcoin_heights: number[] }[];
+	still_pending:        number;
+	external_subrequests: number;
+}
+
+// Submits a batch's digest and returns the update for its proof row. The guard on
+// status means a run that raced another never replaces a proof with an older one.
+async function submitWitnessAnchor(db: D1Database, batch: number, statementSha256: string, now: Date, fetchFn: HoFetch): Promise<{ ok: boolean; update: D1PreparedStatement }> {
+	const digest = fromHex(statementSha256.slice('sha256:'.length));
+	const subs = await submitDigest(digest, OTS_CALENDARS, fetchFn);
+	const proof = proofFromSubmissions(digest, subs);
+	const at = now.toISOString();
+	if (!proof) {
+		const detail = `no calendar accepted the digest: ${subs.map((s) => `${s.calendar} ${s.error}`).join('; ')}`;
+		console.error(`WITNESS_ANCHOR_SUBMIT_FAILED batch=${batch} ${detail}`);
+		return { ok: false, update: db.prepare(`UPDATE witness_anchor_ots SET detail = ?, updated_at = ? WHERE batch = ? AND status = 'failed'`).bind(detail, at, batch) };
+	}
+	return {
+		ok: true,
+		update: db.prepare(`UPDATE witness_anchor_ots SET status = 'pending', proof = ?, submitted_at = ?, updated_at = ?, detail = NULL WHERE batch = ? AND status = 'failed'`)
+			.bind(hoBytesToBase64(proof), at, at, batch),
+	};
+}
+
+// Builds one batch from `rows` and stores it. Null when another run took the
+// batch number or one of the receipts first: this run then stored nothing.
+async function storeWitnessAnchor(env: Env, prev: { batch: number; statement_sha256: string; high_water: string } | null, rows: WitnessAnchorCandidate[], now: Date): Promise<{ batch: number; statement_sha256: string } | null> {
+	const db = env.WITNESS_DB!;
+	const enc = new TextEncoder();
+	const leaves = rows.map((r) => merkleLeaf(enc.encode(witnessJcs(JSON.parse(r.receipt_json)))));
+	const batch = (prev?.batch ?? 0) + 1;
+	const createdAt = now.toISOString();
+	const statement: Record<string, string> = {
+		type:                  WITNESS_ANCHOR_TYPE,
+		witness:               WITNESS_NAME,
+		batch:                 String(batch),
+		tree:                  WITNESS_ANCHOR_TREE,
+		receipts:              String(rows.length),
+		root:                  `sha256:${toHex(merkleRoot(leaves))}`,
+		previous_batch_sha256: prev?.statement_sha256 ?? '',
+		created_at:            createdAt,
+		public_key_id:         env.PUBLIC_KEY_ID,
+	};
+	statement.signature = await signPayload(statement, env.ED25519_PRIVATE_KEY);
+	const bytes = witnessJcs(statement);
+	const sha = `sha256:${await sha256Hex(bytes)}`;
+	const newest = rows[rows.length - 1].received_at;
+	const highWater = prev && prev.high_water > newest ? prev.high_water : newest;
+	try {
+		// One transaction: the statement, its leaves and its proof row all land or
+		// none does. The proof row starts as 'failed' (no calendar holds it), so a
+		// run that dies before submitting leaves a batch the hourly upkeep submits.
+		await db.batch([
+			db.prepare(WITNESS_ANCHOR_INSERT_SQL).bind(batch, bytes, sha, rows.length, leaves.map(toHex).join(''), highWater, createdAt),
+			db.prepare(WITNESS_ANCHOR_LEAVES_SQL).bind(batch, JSON.stringify(rows.map((r) => r.checkpoint_sha256))),
+			db.prepare(`INSERT INTO witness_anchor_ots (batch, status, proof, bitcoin_heights, created_at, submitted_at, updated_at, detail) VALUES (?, 'failed', NULL, '[]', ?, NULL, ?, 'not submitted yet')`)
+				.bind(batch, createdAt, createdAt),
+		]);
+	} catch (err: unknown) {
+		// A lost race: the number is now taken by the run that won. Anything else,
+		// a receipt already in a batch included, is a fault and is thrown.
+		const taken = await db.prepare(`SELECT 1 AS one FROM witness_anchors WHERE batch = ?`).bind(batch).first();
+		if (taken) return null;
+		throw err;
+	}
+	return { batch, statement_sha256: sha };
+}
+
+// Resubmits batches no calendar took, then asks about pending proofs, both oldest
+// first, within the budget. Every write goes in one db.batch at the end: a run
+// that dies first repeats the work an hour later.
+async function runWitnessAnchorUpkeep(db: D1Database, now: Date, builtBatch: number | null, result: WitnessAnchorRunResult, external: () => number, fetchFn: HoFetch): Promise<void> {
+	const writes: D1PreparedStatement[] = [];
+	const { results: failed } = await db.prepare(
+		`SELECT o.batch, a.statement_sha256 FROM witness_anchor_ots AS o JOIN witness_anchors AS a ON a.batch = o.batch
+		 WHERE o.status = 'failed' AND o.status != 'complete' AND o.batch != ? ORDER BY o.batch LIMIT ?`,
+	).bind(builtBatch ?? 0, WITNESS_ANCHOR_RESUBMIT_BUDGET / OTS_CALENDARS.length).all<{ batch: number; statement_sha256: string }>();
+	for (const f of failed ?? []) {
+		const sub = await submitWitnessAnchor(db, f.batch, f.statement_sha256, now, fetchFn);
+		writes.push(sub.update);
+		// All calendars refused: the rest would meet the same answer.
+		if (!sub.ok) break;
+		result.submitted.push(f.batch);
+	}
+	const { results: pending } = await db.prepare(
+		`SELECT batch, proof FROM witness_anchor_ots
+		 WHERE status = 'pending' AND status != 'complete' AND submitted_at <= ? AND (submitted_at > ? OR batch % 24 = ?)
+		 ORDER BY batch LIMIT ?`,
+	).bind(
+		new Date(now.getTime() - WITNESS_ANCHOR_UPGRADE_MIN_AGE_MS).toISOString(),
+		new Date(now.getTime() - WITNESS_ANCHOR_PENDING_ALARM_MS).toISOString(),
+		now.getUTCHours(), WITNESS_ANCHOR_EXTERNAL_BUDGET,
+	).all<{ batch: number; proof: string }>();
+	for (const p of pending ?? []) {
+		const left = WITNESS_ANCHOR_EXTERNAL_BUDGET - external();
+		if (left <= 0) break;
+		try {
+			const up = await upgradeProof(hoBase64ToBytes(p.proof), left, fetchFn);
+			if (!up.complete) {
+				result.still_pending++;
+				const errors = up.results.filter((r) => r.outcome === 'error');
+				if (errors.length > 0) console.error(`WITNESS_ANCHOR_UPGRADE_FAILED batch=${p.batch} ${errors.map((e) => `${e.uri} ${e.detail}`).join('; ')}`);
+				continue;
+			}
+			const heights = [...new Set(bitcoinHeights(parseDetachedFile(up.proof).node))].sort((a, b) => a - b);
+			writes.push(db.prepare(`UPDATE witness_anchor_ots SET status = 'complete', proof = ?, bitcoin_heights = ?, updated_at = ? WHERE batch = ? AND status = 'pending'`)
+				.bind(hoBytesToBase64(up.proof), JSON.stringify(heights), now.toISOString(), p.batch));
+			result.upgraded.push({ batch: p.batch, bitcoin_heights: heights });
+		} catch (err: unknown) {
+			// One unreadable proof must not stop the others.
+			result.still_pending++;
+			console.error(`WITNESS_ANCHOR_UPGRADE_FAILED batch=${p.batch} ${err instanceof Error ? err.message : 'unknown error'}`);
+		}
+	}
+	if (writes.length > 0) await db.batch(writes);
+}
+
+// One run: at most one batch, its submission, and in the hourly slot the upkeep.
+// D1 calls, all of them: at most ten, beside the schema check of a new isolate.
+// A failure to build is thrown only after the upkeep has had its turn.
+export async function runWitnessAnchorJob(env: Env, opts: { now?: Date; fetch?: HoFetch; upkeep?: boolean } = {}): Promise<WitnessAnchorRunResult> {
+	const result: WitnessAnchorRunResult = { batch: null, receipts: 0, lost_race: false, submitted: [], upgraded: [], still_pending: 0, external_subrequests: 0 };
+	if (!env.WITNESS_DB) return result;
+	const db = env.WITNESS_DB;
+	const started = opts.now ?? new Date();
+	const upkeep = opts.upkeep ?? started.getUTCMinutes() === WITNESS_ANCHOR_UPKEEP_MINUTE;
+	const baseFetch: HoFetch = opts.fetch ?? ((u, i) => fetch(u, i));
+	const fetchFn: HoFetch = (u, i) => { result.external_subrequests++; return baseFetch(u, i); };
+	await ensureWitnessSchema(env);
+	await ensureWitnessAnchorSchema(env);
+
+	let buildError: unknown = null;
+	try {
+		// Read before the receipts: if another run stores a batch in between, this
+		// one's batch number is taken and it stores nothing.
+		const prev = await db.prepare(`SELECT batch, statement_sha256, high_water FROM witness_anchors ORDER BY batch DESC LIMIT 1`)
+			.first<{ batch: number; statement_sha256: string; high_water: string }>();
+		const floor = witnessAnchorFloor(prev?.high_water ?? null);
+		// A missed receipt is older than anything in the window, so it goes first.
+		let rows = upkeep && prev ? await selectMissedOnPastDay(db, floor, started) : [];
+		if (rows.length > 0) console.error(`WITNESS_ANCHOR_MISSED_RECEIPTS found=${rows.length} first=${rows[0].received_at}`);
+		else rows = await selectUnbatched(db, floor, WITNESS_ANCHOR_NO_UPPER_BOUND, WITNESS_ANCHOR_MAX_RECEIPTS);
+		if (rows.length > 0) {
+			// created_at is read after the receipts, so it is never before one of them.
+			const stored = await storeWitnessAnchor(env, prev, rows, opts.now ?? new Date());
+			if (!stored) {
+				result.lost_race = true;
+			} else {
+				result.batch = stored.batch;
+				result.receipts = rows.length;
+				const sub = await submitWitnessAnchor(db, stored.batch, stored.statement_sha256, opts.now ?? new Date(), fetchFn);
+				await sub.update.run();
+				if (sub.ok) result.submitted.push(stored.batch);
+			}
+		}
+	} catch (err: unknown) {
+		buildError = err;
+	}
+	if (upkeep) await runWitnessAnchorUpkeep(db, started, result.batch, result, () => result.external_subrequests, fetchFn);
+	if (buildError) throw buildError;
+	return result;
+}
+
+// For the watchdog: why the batches need a look, or null. A receipt over 2 hours
+// old without a batch counts only if no batch was made in the last hour, so a
+// backlog that is being worked through, as after the first deploy, is not named.
+async function witnessAnchorProblem(env: Env, now: Date): Promise<string | null> {
+	const db = env.WITNESS_DB!;
+	await ensureWitnessAnchorSchema(env);
+	const last = await db.prepare(`SELECT batch, high_water, created_at FROM witness_anchors ORDER BY batch DESC LIMIT 1`)
+		.first<{ batch: number; high_water: string; created_at: string }>();
+	const problems: string[] = [];
+	const [oldest] = await selectUnbatched(db, witnessAnchorFloor(last?.high_water ?? null), WITNESS_ANCHOR_NO_UPPER_BOUND, 1);
+	const working = !!last && now.getTime() - Date.parse(last.created_at) <= 3600_000;
+	if (oldest && !working && now.getTime() - Date.parse(oldest.received_at) > WITNESS_ANCHOR_UNBATCHED_ALARM_MS) {
+		problems.push(`a receipt of ${oldest.received_at} has no batch after 2h (newest batch: ${last ? `${last.batch}, ${last.created_at}` : 'none'})`);
+	}
+	const { results: open } = await db.prepare(
+		`SELECT batch, status, created_at, detail FROM witness_anchor_ots
+		 WHERE status IN ('failed', 'pending') AND status != 'complete' AND created_at < ? ORDER BY batch LIMIT 1`,
+	).bind(new Date(now.getTime() - WITNESS_ANCHOR_PENDING_ALARM_MS).toISOString()).all<{ batch: number; status: string; created_at: string; detail: string | null }>();
+	if (open?.[0]) problems.push(`batch ${open[0].batch} of ${open[0].created_at} is still ${open[0].status} after 48h${open[0].detail ? `: ${open[0].detail}` : ''}`);
+	return problems.length > 0 ? problems.join('; ') : null;
+}
+
+// Seconds until the next run should have finished, for a receipt not batched yet.
+function witnessAnchorRetryAfter(now: Date): number {
+	const s = (now.getUTCMinutes() % WITNESS_ANCHOR_EVERY_MIN) * 60 + now.getUTCSeconds();
+	const run = WITNESS_ANCHOR_MINUTE * 60 + 60;
+	return s < run ? run - s : run - s + WITNESS_ANCHOR_EVERY_MIN * 60;
+}
+
+// GET /v1/witness/anchor, /v1/witness/anchors and /v1/witness/anchors/<batch>
+// (.json, .ots, /leaves). Null for any other path. The caller has the limiter.
+async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: Date, wj: WitnessJson, rateLimit: () => Promise<Response | null>): Promise<Response | null> {
+	const file = /^\/v1\/witness\/anchors\/([^/]+?)(\.json|\.ots|\/leaves)$/.exec(url.pathname);
+	const one = url.pathname === '/v1/witness/anchor';
+	if (!one && !file && url.pathname !== '/v1/witness/anchors') return null;
+	if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+	const limited = await rateLimit();
+	if (limited) return limited;
+	const unavailable = () => wj({ error: 'witness_unavailable' }, 503);
+	const raw = (body: string | Uint8Array, headers: Record<string, string>) => new Response(body, {
+		headers: { 'Access-Control-Allow-Origin': '*', 'X-Oracle-Version': 'v5', 'X-RateLimit-Limit': String(WITNESS_RATE_LIMIT_PER_MIN), ...headers },
+	});
+
+	const p = url.searchParams;
+	const kid = p.get('kid') ?? '';
+	const sessionId = p.get('session_id') ?? '';
+	const count = p.get('count') ?? '';
+	const lastEntryHash = p.get('last_entry_hash') ?? '';
+	const after = p.get('after');
+	if (one && (!WITNESS_B64U_32.test(kid) || sessionId.length < 1 || sessionId.length > 128 ||
+		!/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count)) || !WITNESS_HASH.test(lastEntryHash))) {
+		return wj({ error: 'bad_request', message: 'kid, session_id, count and last_entry_hash are required, as they stand in the receipt.' }, 400);
+	}
+	if (file && !WITNESS_ANCHOR_BATCH.test(file[1])) return wj({ error: 'bad_request', message: 'The batch is a decimal number from 1.' }, 400);
+	if (!one && !file && after !== null && after !== '0' && !WITNESS_ANCHOR_BATCH.test(after)) {
+		return wj({ error: 'bad_request', message: 'after is a decimal batch number.' }, 400);
+	}
+
+	if (!env.WITNESS_DB) return unavailable();
+	const db = env.WITNESS_DB;
+	try {
+		await ensureWitnessSchema(env);
+		await ensureWitnessAnchorSchema(env);
+		if (one) {
+			const row = await db.prepare(
+				`SELECT c.receipt_json, l.leaf_index, a.statement, a.leaves, o.status, o.proof, o.bitcoin_heights
+				 FROM witness_checkpoints AS c
+				 LEFT JOIN witness_anchor_leaves AS l ON l.checkpoint_sha256 = c.checkpoint_sha256
+				 LEFT JOIN witness_anchors AS a ON a.batch = l.batch
+				 LEFT JOIN witness_anchor_ots AS o ON o.batch = l.batch
+				 WHERE c.kid = ? AND c.session_id = ? AND c.count = ? AND c.last_entry_hash = ?`,
+			).bind(kid, sessionId, Number(count), lastEntryHash)
+				.first<{ receipt_json: string; leaf_index: number | null; statement: string; leaves: string; status: string; proof: string | null; bitcoin_heights: string }>();
+			if (!row) return wj({ error: 'no_receipt', message: 'The witness holds no receipt with these four members.' }, 404);
+			if (row.leaf_index === null) {
+				const wait = witnessAnchorRetryAfter(now);
+				return wj({ status: 'not_anchored_yet', retry_after_seconds: wait }, 202, { 'Retry-After': String(wait) });
+			}
+			const leaves = row.leaves.match(/.{64}/g)!.map(fromHex);
+			return wj({
+				type:       WITNESS_ANCHOR_PROOF_TYPE,
+				receipt:    JSON.parse(row.receipt_json),
+				leaf_index: row.leaf_index,
+				path:       merklePath(leaves, row.leaf_index).map((h) => `sha256:${toHex(h)}`),
+				batch:      JSON.parse(row.statement),
+				ots:        { status: row.status, bitcoin_heights: JSON.parse(row.bitcoin_heights), proof_base64: row.proof },
+			});
+		}
+		if (!file) {
+			const { results } = await db.prepare(
+				`SELECT a.batch, a.statement, a.statement_sha256, o.status, o.bitcoin_heights
+				 FROM witness_anchors AS a LEFT JOIN witness_anchor_ots AS o ON o.batch = a.batch
+				 WHERE a.batch > ? ORDER BY a.batch LIMIT ?`,
+			).bind(Number(after ?? 0), WITNESS_ANCHORS_PAGE_SIZE + 1).all<{ batch: number; statement: string; statement_sha256: string; status: string; bitcoin_heights: string }>();
+			const page = results.slice(0, WITNESS_ANCHORS_PAGE_SIZE);
+			const out: Record<string, unknown> = {
+				anchors: page.map((r) => ({ batch: JSON.parse(r.statement), sha256: r.statement_sha256, ots_status: r.status, bitcoin_heights: JSON.parse(r.bitcoin_heights) })),
+			};
+			if (results.length > page.length) out.next_after = page[page.length - 1].batch;
+			return wj(out);
+		}
+		const batch = Number(file[1]);
+		const noBatch = () => wj({ error: 'no_batch', message: 'There is no batch with this number yet.' }, 404);
+		if (file[2] === '.ots') {
+			const row = await db.prepare(`SELECT proof FROM witness_anchor_ots WHERE batch = ?`).bind(batch).first<{ proof: string | null }>();
+			if (!row) return noBatch();
+			if (!row.proof) return wj({ error: 'no_proof', message: 'No calendar has taken this batch yet; it is submitted again every hour.' }, 404);
+			// `ots verify 7.json.ots` looks for the stamped file by dropping .ots, and
+			// /v1/witness/anchors/7.json saves as 7.json.
+			return raw(hoBase64ToBytes(row.proof), { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${batch}.json.ots"`, 'Cache-Control': 'public, max-age=300' });
+		}
+		const row = await db.prepare(`SELECT statement, leaves FROM witness_anchors WHERE batch = ?`).bind(batch).first<{ statement: string; leaves: string }>();
+		if (!row) return noBatch();
+		// The stored bytes, never a rebuild: their SHA-256 is what was timestamped.
+		if (file[2] === '.json') return raw(row.statement, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400, immutable' });
+		return wj({ batch, leaves: row.leaves.match(/.{64}/g)!.map((h) => `sha256:${h}`) });
+	} catch (err: unknown) {
+		console.error(`WITNESS_ANCHOR_READ_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+		return unavailable();
+	}
+}
+
 // B-438 T2: the watchdog. Nothing else notices if GitHub stops running the M-1
 // snapshot job or the ho-radar monitors, so the worker checks both from what it
 // can already see: the newest checkpoint our own witness received for each
@@ -6503,6 +6998,9 @@ const WATCHDOG_WITNESS_WATCHES: readonly { name: string; step: string; kid: stri
 	{ name: 'm1', step: 'watchdog_m1', kid: 'JgXFlLtC88UAIK811_ptXkq5Lb_k6E1rCe0Auahg7G4', max_age_hours: 5 },
 ];
 const WATCHDOG_RADAR_STEP = 'watchdog_radar';
+// v0.7: a receipt over 2 hours old with no batch, or a batch whose proof is open
+// after 48 hours.
+const WATCHDOG_ANCHORS_STEP = 'watchdog_witness_anchors';
 // Yesterday's radar summary is due by 06:00Z; before that the check stays on
 // the day before.
 const WATCHDOG_RADAR_DUE_HOUR_UTC = 6;
@@ -6650,6 +7148,16 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 		failures.push({ step: watch.step, message: `the ${watch.name} checkpoint age could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
 	}
 
+	// v0.7: the receipt batches. An unbound store is already named above.
+	if (env.WITNESS_DB) {
+		try {
+			const problem = await witnessAnchorProblem(env, now);
+			if (problem !== null) failures.push({ step: WATCHDOG_ANCHORS_STEP, message: `witness receipt batches: ${problem} (see /v1/witness/anchors)` });
+		} catch (err: unknown) {
+			failures.push({ step: WATCHDOG_ANCHORS_STEP, message: `the witness receipt batches could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
+		}
+	}
+
 	const radarDate = watchdogRadarDate(now);
 	const seenKey = `watchdog_radar_seen:${radarDate}`;
 	let radarOk = (await env.ORACLE_TELEMETRY.get(seenKey).catch(() => null)) !== null;
@@ -6739,7 +7247,7 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 	};
 	await env.ORACLE_TELEMETRY.put('watchdog_health', JSON.stringify(health)).catch(() => {});
 
-	const steps = [watch.step, WATCHDOG_RADAR_STEP, WATCHDOG_MAILPOLLER_STEP];
+	const steps = [watch.step, WATCHDOG_ANCHORS_STEP, WATCHDOG_RADAR_STEP, WATCHDOG_MAILPOLLER_STEP];
 	const newlyFailed: { step: string; message: string; blocked?: { detail: string } }[] = [];
 	if (env.HALT_ARCHIVE) {
 		await ensureHoRecordSchema(env);
@@ -6924,7 +7432,8 @@ export async function runDispatcher(env: Env, opts: { now?: Date; fetch?: HoFetc
 	return result;
 }
 
-// POST/GET /v1/witness/checkpoints and GET /v1/witness/spec. Returns null for
+// POST/GET /v1/witness/checkpoints, GET /v1/witness/spec and the receipt batches
+// (GET /v1/witness/anchor and /v1/witness/anchors*). Returns null for
 // any other path so the caller's 404 handling applies.
 async function handleWitness(request: Request, env: Env, url: URL, now: Date, json: WitnessJson): Promise<Response | null> {
 	// The binding exposes no remaining count or reset time, so witness responses
@@ -6992,6 +7501,8 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			return unavailable();
 		}
 	}
+	const anchors = await handleWitnessAnchors(request, env, url, now, wj, () => rateLimited(env.WITNESS_GET_RL, 'WITNESS_GET_RL', clientKey));
+	if (anchors) return anchors;
 	if (url.pathname !== '/v1/witness/checkpoints') return null;
 
 	if (request.method === 'GET') {
@@ -19359,7 +19870,7 @@ export default {
 						radar_date:                     watchdog ? watchdog.radar_date : null,
 						radar_yesterday_summary:        watchdog ? watchdog.radar_yesterday_summary : null,
 						computed_at:                    watchdog ? watchdog.computed_at : null,
-						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run failed with every job never started (no runner assigned, no step run, done within 60 seconds), the way GitHub stops jobs for billing, is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
+						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. witness receipt batches: a receipt over 2 hours old with no batch while no batch was made in the last hour, or a batch whose Bitcoin proof is open after 48 hours, names ${WATCHDOG_ANCHORS_STEP}. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run failed with every job never started (no runner assigned, no step run, done within 60 seconds), the way GitHub stops jobs for billing, is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
 					},
 					dispatcher: {
 						token_configured: !!env.GITHUB_DISPATCH_TOKEN,
@@ -22496,6 +23007,19 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 				ctx.waitUntil(
 					runWatchdog(env).catch((err) => {
 						console.error(`WATCHDOG_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+					}),
+				);
+			}
+			// Witness v0.7: batch new receipts and tie them to Bitcoin, in the minutes
+			// that end in 3 (no new cron trigger). By scheduledTime, so a run that
+			// starts late still takes its slot, the hourly upkeep included.
+			const slotMinute = new Date(event.scheduledTime).getUTCMinutes();
+			if (slotMinute % WITNESS_ANCHOR_EVERY_MIN === WITNESS_ANCHOR_MINUTE) {
+				ctx.waitUntil(
+					runWitnessAnchorJob(env, { upkeep: slotMinute === WITNESS_ANCHOR_UPKEEP_MINUTE }).then((run) => {
+						if (run.batch !== null || run.external_subrequests > 0) console.log(JSON.stringify({ event: 'WITNESS_ANCHOR_RUN', ...run }));
+					}).catch((err) => {
+						console.error(`WITNESS_ANCHOR_ERROR: ${err instanceof Error ? err.message : String(err)}`);
 					}),
 				);
 			}

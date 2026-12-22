@@ -62,6 +62,8 @@ async function seedCheckpoint(kid: string, ageHours: number): Promise<void> {
 	const at = new Date(NOW.getTime() - ageHours * 3_600_000).toISOString();
 	await env.WITNESS_DB!.prepare(`INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
 		VALUES (?, ?, 1, 'h', '{}', 'sha256:x', 'x', ?, 'false', '{}', ?)`).bind(kid, `ho-m1-${ageHours}`, at, at).run();
+	// The batch job has taken it (witness spec v0.7), so only its age is on test here.
+	await env.WITNESS_DB!.prepare(`INSERT OR IGNORE INTO witness_anchor_leaves (checkpoint_sha256, batch, leaf_index) VALUES ('sha256:x', 1, 0)`).run();
 }
 
 async function failedSteps(): Promise<Array<{ step: string; message: string }>> {
