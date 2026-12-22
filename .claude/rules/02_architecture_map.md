@@ -58,6 +58,7 @@ Plus `public/docs/` integration guides (quickstart, LangGraph, Bun, Anthropic Cl
 | `GET /record*` | no | H6 daily record: index, `.md`, `/<D>`, `/<D>/proofs`, `/<D>.ots` |
 | `POST /v5/admin/record/run` | master-key | Runs the record job now (no parameters) |
 | `POST /v1/witness/checkpoints` | none / Evidence key / x402 with `Witness-Spec: 0.6` | Chirindo Witness (contract at `/v1/witness/spec`); paid rows carry `payment_json` |
+| `GET /v1/witness/anchor`, `/anchors*` | no | Receipt batches tied to Bitcoin: `runWitnessAnchorJob`, minute cron, minutes ending in 3 (upkeep at 43) |
 
 Plus: discovery files (`/llms.txt`, `/AGENTS.md`, `/openapi.json`, `/.well-known/*`),
 OAuth endpoints, utility routes (redirects, changelog, etc.).
