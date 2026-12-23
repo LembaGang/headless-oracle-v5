@@ -109,7 +109,7 @@ here is carried forward from an earlier stamp unverified.
   `witness_handovers`, runbook section 12). **Never sign anything else with that key, never replace
   its secret, never put a `WITNESS_LOG_*` name in `[vars]` (that deletes the secret).** The two lists
   read at most 400,000 rows a day per IPv4 or /48 (`WITNESS_ADDRESS_ROWS_READ`); `latest=1` reads one. Steps before the deploy:
-  CHANGELOG. Suite 2463 -> 2608.
+  CHANGELOG. Suite 2463 -> 2618.
 - **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,
   fast-forward). deploy.yml run 50788009651, dispatched on Michael's word "Merge and deploy #58":
   live **`8f15ea13-1677-41cd-939d-b3a9ae4ace23`**, replacing `3883297a`; suite 2463, all three live
@@ -194,7 +194,7 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2608 main suite as of 2026-12-23 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2618 main suite as of 2026-12-23 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.

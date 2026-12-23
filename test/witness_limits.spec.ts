@@ -167,6 +167,21 @@ describe('witness limits: the networks around an IPv6 address', () => {
 		expect(await usage()).toMatchObject({ [net56]: 1500, [net48]: 1800, anon: 4 });
 	});
 
+	it('once full, are refused from memory: another /64 of them costs no statement that counts', async () => {
+		const counting: string[] = [];
+		const store = { prepare: (q: string) => { if (/^\s*WITH k\(age\)|FROM witness_usage/.test(q)) counting.push(q); return db().prepare(q); } };
+		for (const [net, cap, others] of [['2001:db8:7c:1200::/56', 1500, '2001:db8:7c:12'], ['2001:db8:7c::/48', 1800, '2001:db8:7c:ff']] as const) {
+			await db().prepare('DELETE FROM witness_usage').run();
+			clearWitnessSchemaCache();
+			await set(`addr:${await hash(net)}`, cap);
+			isRefusal(await send(await knownIdentity(), 1, `${others}01::1`, { env: { ...testEnv, WITNESS_DB: store } }), 'network');
+			expect(counting.length, net).toBeGreaterThan(0);
+			counting.length = 0;
+			for (const last of ['02', '03']) isRefusal(await send(await knownIdentity(), 1, `${others}${last}::1`, { env: { ...testEnv, WITNESS_DB: store } }), 'network');
+			expect(counting, net).toEqual([]);
+		}
+	});
+
 	// Review round 2, fault 12: 84 /64s of one /48 used up the day for every new log.
 	it('one /48 may bring 60 new log keys a day; a key the witness knows goes on', async () => {
 		const got: Awaited<ReturnType<typeof send>>[] = [];
@@ -249,6 +264,42 @@ describe('witness limits: over everybody', () => {
 		const r = await send(await knownIdentity(), 1, '203.0.113.22');
 		isRefusal(r, 'all_free', 503);
 		expect(r.body.message).toContain('used up until 00:00 UTC');
+	});
+
+	// The isolate remembers a full limit so as not to ask the store again. It must forget it at
+	// midnight, or every free user is refused until the isolate ends.
+	it('is over at 00:00 UTC in the isolate that remembers it, as is every other limit', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const raw = `ho_live_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+		await env.ORACLE_API_KEYS.put(hex(await sha(raw)), JSON.stringify({ plan: 'evidence_starter', status: 'active' }));
+		const account = hex(await sha(raw)).slice(0, 32);
+		const [ip, ip6] = ['203.0.113.28', '2001:db8:28:1::1'];
+		const midnight = Date.parse(today()) + 86_400_000;
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			let end = midnight;
+			for (const [what, pool, n, status, from, headers] of [
+				['everybody', () => 'anon', 5000, 503, ip, {}],
+				['the log key', (id: Identity) => `key:${id.kid}`, 600, 429, ip, {}],
+				['the address', async () => `addr:${await hash(ip)}`, 1200, 429, ip, {}],
+				['the network', async () => `addr:${await hash('2001:db8:28::/48')}`, 1800, 429, ip6, {}],
+				['new keys', () => 'new-keys', 2500, 429, ip, {}],
+				['an Evidence key', () => account, 1000, 429, ip, { Authorization: `Bearer ${raw}` }],
+			] as [string, (id: Identity) => string | Promise<string>, number, number, string, Record<string, string>][]) {
+				vi.setSystemTime(end - 1);
+				const id = what === 'new keys' ? await makeIdentity() : await knownIdentity();
+				await set(await pool(id), n);
+				expect((await send(id, 1, from, { headers })).status, what).toBe(status);
+				// The store has room again, so only the isolate's memory can refuse now.
+				await db().prepare('DELETE FROM witness_usage').run();
+				expect((await send(id, 1, from, { headers })).status, `${what}, the last moment of the day`).toBe(status);
+				vi.setSystemTime(end);
+				expect((await send(id, 1, from, { headers })).status, `${what}, at midnight`).toBe(201);
+				end += 86_400_000;
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('Headless Oracle\'s daily record has its own count: nobody starves it and it takes nothing', async () => {
@@ -532,6 +583,16 @@ describe('witness limits: reading', () => {
 		const id = await makeIdentity();
 		for (let n = 1; n <= 70; n++) expect((await send(id, n, '203.0.113.47')).status).toBe(201);
 		expect((await usage())['rows-read']).toBeGreaterThanOrEqual(2_000);
+	});
+
+	it('the one row that latest=1 costs is in that figure too', async () => {
+		await fill('gate', 600);
+		const ip = '203.0.113.48';
+		// A little under the 2,000 rows at which the isolate writes them down; the rest is one by one.
+		for (const after of [undefined, undefined, undefined, 115]) expect((await get(listOf('gate', after), ip)).status).toBe(200);
+		expect((await usage())['rows-read']).toBeUndefined();
+		for (let i = 0; i < 20; i++) expect((await get(`${listOf('gate')}&latest=1`, ip)).body.receipts).toEqual([{ count: 600 }]);
+		expect((await usage())['rows-read']).toBe(2_000);
 	});
 
 	it('the /64s of one IPv6 /48 share the 400,000: one person has 65,536 of them', async () => {
