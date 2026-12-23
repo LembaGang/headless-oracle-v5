@@ -5989,6 +5989,8 @@ const WITNESS_HANDOVER_FIELDS = [
 	'type', 'witness', 'sequence', 'previous_handover_sha256', 'from_key_id', 'from_key', 'to_key_id', 'to_key', 'algorithm',
 	'reason', 'effective_at', 'last_batch', 'last_batch_sha256', 'next_key_sha256', 'from_signature',
 ];
+// As the chirindo client has it: it follows no handover to or from a key ID of another form.
+const WITNESS_KEY_ID_FORM = /^[A-Za-z0-9_.-]{1,64}$/;
 const WITNESS_HANDOVER_REASONS = ['planned', 'key_lost', 'key_stolen'];
 // What the owner decides about a change. The rest of the statement is the batch job's.
 // After a theft that includes last_batch, the last batch that the owner has checked: the
@@ -6744,12 +6746,12 @@ const WITNESS_SPEC_DOC = {
 			field_notes: {
 				sequence:                 'Decimal string, from 1 with no gaps.',
 				previous_handover_sha256: 'sha256:<hex SHA-256 of the JCS bytes of the handover before, signatures included>, or "" for the first.',
-				from_key:                 'The key it replaces, and to_key the new one: 64 lowercase hex. A new key and its id were never used before.',
+				from_key:                 'The key it replaces, and to_key the new one: 64 lowercase hex. A new key and its id were never used before. An id matches ^[A-Za-z0-9_.-]{1,64}$.',
 				algorithm:                '"ed25519"',
 				reason:                   '"planned", "key_lost" or "key_stolen".',
 				effective_at:             'Date.toISOString() form. No receipt by from_key is dated at or after it, none by to_key before it.',
 				last_batch:               'The number of the last batch of the witness\'s chain made before the change, and last_batch_sha256 its statement\'s hash; "0" and "" when there was no batch yet. The next batch, signed by to_key, names that hash as its previous_batch_sha256.',
-				next_key_sha256:          'sha256:<hex SHA-256 of the 32 raw bytes of the key that will come after to_key>, whose private half is kept offline.',
+				next_key_sha256:          'sha256:<hex SHA-256 of the 32 raw bytes of the key that will come after to_key>, whose private half is kept offline. Never a key that is or was in use.',
 				from_signature:           'By from_key over the JCS bytes without from_signature and signature. Only for a planned change; otherwise "".',
 				signature:                'By to_key over the JCS bytes without signature, from_signature included. Both signatures are lowercase hex, 128 chars.',
 			},
@@ -7999,26 +8001,33 @@ async function signedByWitnessKey({ signature, ...rest }: Record<string, string>
 
 // Why a chain of handovers must not be served or believed, or null. `pledge` is the one that
 // goes with the first from_key, as "sha256:<hex>". Members it does not know are accepted if
-// they are strings: they are under the signatures like the rest.
+// they are strings: they are under the signatures like the rest. These are the client's rules
+// (chirindo src/witness-log/handover.ts); test/fixtures/witness-handover-vectors.json holds
+// both to the same answers. A handover that clients refuse would leave them without a key.
 export async function witnessHandoverFault(handovers: readonly WitnessHandover[], pledge: string): Promise<string | null> {
 	const signedBy = (text: string, signature: string, key: string) =>
 		ed.verifyAsync(fromHex(signature), new TextEncoder().encode(text), fromHex(key), { zip215: false }).catch(() => false);
-	const used = new Set<string>();
+	const pledgeOf = async (key: string) => `sha256:${await hoSha256HexBytes(fromHex(key))}`;
+	const [usedIds, usedKeys] = [new Set<string>(), new Set<string>()]; // the keys as their pledges
 	let last: WitnessHandover | null = null;
 	for (const [i, h] of handovers.entries()) {
 		const fault = (why: string) => `handover ${i + 1}: ${why}`;
 		if (!isPlainObject(h) || ![...WITNESS_HANDOVER_FIELDS, 'signature'].every((f) => Object.hasOwn(h, f)) || !Object.values(h).every((v) => typeof v === 'string')) return fault(`not the members of ${WITNESS_HANDOVER_TYPE}, all strings`);
 		if (h.type !== WITNESS_HANDOVER_TYPE || h.witness !== WITNESS_NAME || h.algorithm !== 'ed25519') return fault('another type, witness or algorithm');
-		if (![h.from_key, h.to_key].every((k) => /^[0-9a-f]{64}$/.test(k)) || !h.from_key_id || !h.to_key_id || !/^[0-9a-f]{128}$/.test(h.signature) || !WITNESS_HASH.test(h.next_key_sha256)) return fault('a key, an id, the pledge or the signature is malformed');
+		if (![h.from_key, h.to_key].every((k) => /^[0-9a-f]{64}$/.test(k)) || ![h.from_key_id, h.to_key_id].every((id) => WITNESS_KEY_ID_FORM.test(id)) || !/^[0-9a-f]{128}$/.test(h.signature) || !WITNESS_HASH.test(h.next_key_sha256)) return fault('a key, an id, the pledge or the signature is malformed');
 		if (h.sequence !== String(i + 1) || h.previous_handover_sha256 !== (last ? await sha256Tagged(witnessJcs(last)) : '')) return fault('not the next one of the chain');
 		if (!WITNESS_HANDOVER_REASONS.includes(h.reason)) return fault('unknown reason');
 		if (new Date(h.effective_at).toString() === 'Invalid Date' || new Date(h.effective_at).toISOString() !== h.effective_at) return fault('effective_at is not a time');
 		if (!(h.last_batch === '0' ? h.last_batch_sha256 === '' : WITNESS_ANCHOR_BATCH.test(h.last_batch) && WITNESS_HASH.test(h.last_batch_sha256))) return fault('last_batch and its hash do not go together');
 		if (last && (h.from_key !== last.to_key || h.from_key_id !== last.to_key_id)) return fault('does not start from the key before');
 		if (last && h.effective_at <= last.effective_at) return fault('not later than the one before');
-		for (const k of [h.from_key, h.from_key_id]) used.add(k);
-		if (used.has(h.to_key) || used.has(h.to_key_id)) return fault('the new key or its id was used before');
-		if (`sha256:${await hoSha256HexBytes(fromHex(h.to_key))}` !== (last ? last.next_key_sha256 : pledge)) return fault('the new key is not the pledged one');
+		if (last && (Number(h.last_batch) < Number(last.last_batch) || (h.last_batch === last.last_batch && h.last_batch_sha256 !== last.last_batch_sha256))) return fault('last_batch does not go on from the one before');
+		const taking = await pledgeOf(h.to_key);
+		usedIds.add(h.from_key_id);
+		usedKeys.add(await pledgeOf(h.from_key));
+		if (usedKeys.has(taking) || usedIds.has(h.to_key_id)) return fault('the new key or its id was used before');
+		if (taking !== (last ? last.next_key_sha256 : pledge)) return fault('the new key is not the pledged one');
+		if (usedKeys.add(taking).has(h.next_key_sha256)) return fault('the pledge is for a key that is or was in use, so the key could never be changed again');
 		const { signature, ...signed } = h;
 		const { from_signature, ...body } = signed;
 		if (h.reason === 'planned' ? !/^[0-9a-f]{128}$/.test(from_signature) || !await signedBy(witnessJcs(body), from_signature, h.from_key) : from_signature !== '') return fault('a planned change needs the old key\'s signature, any other has none');
@@ -8054,6 +8063,7 @@ async function changeWitnessKey(env: Env, handovers: readonly WitnessHandover[],
 	if (inUse ? inUse.id !== change.from_key_id || inUse.public_key !== change.from_key
 		: newestBatch && (newestBatch.public_key_id !== change.from_key_id || !await signedByWitnessKey(newestBatch, change.from_key))) throw new Error('WITNESS_KEY_CHANGE does not start from the key in use');
 	if (change.reason === 'key_stolen' && change.last_batch !== String(head?.batch ?? 0)) throw new Error(`WITNESS_KEY_CHANGE says that batch ${change.last_batch} is the last genuine one, and the store's newest is ${head?.batch ?? 0} (OPERATOR_RUNBOOK.md section 12)`);
+	if (change.to_key_id === env.PUBLIC_KEY_ID) throw new Error('to_key_id in WITNESS_KEY_CHANGE is the id of the key that signs everything else');
 	const toKey = await witnessPrivateKeyOf(env, change.to_key);
 	if (!toKey) throw new Error('WITNESS_LOG_NEXT_PRIVATE_KEY is not the private half of to_key in WITNESS_KEY_CHANGE');
 	const body: WitnessHandover = {
@@ -8079,7 +8089,7 @@ async function witnessKeyInUse(env: Env, handovers: readonly WitnessHandover[]):
 	const last = handovers[handovers.length - 1];
 	if (last) return { id: last.to_key_id, public_key: last.to_key };
 	const [id, seed] = [env.WITNESS_LOG_KEY_ID, env.WITNESS_LOG_PRIVATE_KEY];
-	return id && id !== env.PUBLIC_KEY_ID && usableWitnessKey(env, seed) ? { id, public_key: await witnessPublicKey(seed) } : null;
+	return id && WITNESS_KEY_ID_FORM.test(id) && id !== env.PUBLIC_KEY_ID && usableWitnessKey(env, seed) ? { id, public_key: await witnessPublicKey(seed) } : null;
 }
 
 // What GET /v1/witness/keys serves: the witness's own key, those it replaced, newest first,

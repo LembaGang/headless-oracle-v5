@@ -444,7 +444,8 @@ chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in `wrangler.toml`. That val
 afterwards: each handover carries the pledge for the key after it.
 
 ### Changing it: planned, lost or stolen
-1. Offline, make the key that comes after the next one and take its SHA-256.
+1. Offline, make the key that comes after the next one and take its SHA-256. Never use a key again: a
+   pledge for one that is or was in use is refused. An id has only letters, digits, `_`, `.` and `-`.
 2. `npm run wrangler:guarded -- secret put WITNESS_LOG_NEXT_PRIVATE_KEY`: the next key's seed, 64 lowercase hex.
 3. In `wrangler.toml` `[vars]`, then deploy (reason: `planned`, `key_lost` or `key_stolen`):
    ```toml

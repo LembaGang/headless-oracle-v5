@@ -5,6 +5,7 @@ import worker, {
 	clearWitnessSchemaCache, ensureWitnessSchema, ensureHoRecordSchema, clearHoRecordSchemaCache,
 	pendingWitnessKeyChange, runWatchdog, runWitnessAnchorJob, witnessHandoverFault,
 } from '../src';
+import vectors from './fixtures/witness-handover-vectors.json';
 
 // The witness's own signing key: what it signs, what happens without one, the check of a
 // chain of handovers, and a change of key walked through receipts, batches and routes, once
@@ -150,7 +151,7 @@ describe('witness keys: without a usable key of its own', () => {
 		expect((await log.add(base)).status).toBe(201);
 		const cases: [string, Record<string, string | undefined>][] = [
 			['unset', { WITNESS_LOG_PRIVATE_KEY: undefined, WITNESS_LOG_KEY_ID: undefined }], ['no id', { WITNESS_LOG_KEY_ID: undefined }], ['no key', { WITNESS_LOG_PRIVATE_KEY: undefined }],
-			['malformed', { WITNESS_LOG_PRIVATE_KEY: own.slice(1) }], ['the key of everything else', { WITNESS_LOG_PRIVATE_KEY: main }], ['the id of everything else', { WITNESS_LOG_KEY_ID: env.PUBLIC_KEY_ID }],
+			['malformed', { WITNESS_LOG_PRIVATE_KEY: own.slice(1) }], ['the key of everything else', { WITNESS_LOG_PRIVATE_KEY: main }], ['the id of everything else', { WITNESS_LOG_KEY_ID: env.PUBLIC_KEY_ID }], ['an id that clients refuse', { WITNESS_LOG_KEY_ID: 'witness 2026 v1' }],
 		];
 		const usage = async () => (await env.WITNESS_DB!.prepare(`SELECT pool, n FROM witness_usage WHERE pool != 'rows-read' ORDER BY pool`).all()).results;
 		for (const [what, change] of cases) {
@@ -172,7 +173,7 @@ describe('witness keys: without a usable key of its own', () => {
 		expect(mails[0]).toContain('no signing key of its own');
 		expect(await recordMessage(without, new Date(Date.now() + 3 * 3600_000))).toEqual([]);
 		// With the key, the waiting receipts get their batch.
-		expect(await job(base)).toMatchObject({ batch: 1, receipts: 7 });
+		expect(await job(base)).toMatchObject({ batch: 1, receipts: 8 });
 	});
 });
 
@@ -211,11 +212,18 @@ describe('witness keys: a chain of handovers', () => {
 			['a gap', [first, await handover(a, c, d, first)], /key before/],
 			['not the second pledge', [first, await handover(b, d, c, first)], /not the pledged one/],
 			['an earlier second one', [first, await handover(b, c, d, first, { effective_at: '2027-02-01T00:00:00.000Z' })], /later/],
-			['back to an old key', [back, await handover(b, a, d, back)], /used before/],
+			// CHANGED (round 3): refused one step earlier, where the pledge names a used key (was /used before/).
+			['back to an old key', [back, await handover(b, a, d, back)], /never be changed again/],
 			['the old key\'s id on the new one', [await handover(a, { ...b, id: 'a' }, c, null)], /used before/],
 		];
 		for (const [what, chain, why] of bad) expect(await witnessHandoverFault(chain, pledge), what).toMatch(why);
 		expect(await witnessHandoverFault([first], '')).toMatch(/not the pledged one/);
+		expect(await witnessHandoverFault([await handover(a, { ...a, id: 'b' }, c, null)], await pledgeOf(a))).toMatch(/used before/);
+	});
+
+	it('is accepted and refused as in the vectors that the chirindo client is held to as well', async () => {
+		expect(vectors.vectors.filter((v) => v.accept).length).toBeGreaterThan(5);
+		for (const v of vectors.vectors) expect(await witnessHandoverFault(v.statements as unknown as Str[], vectors.pledge) === null, v.name).toBe(v.accept);
 	});
 });
 
@@ -358,6 +366,70 @@ describe('witness keys: a planned change', () => {
 		expect((await statements()).length).toBe(batches);
 	});
 
+	// D1 as the job sees it when `meanwhile` happens between its reading and its storing the change.
+	const beforeStored = (e: typeof env, meanwhile: () => Promise<unknown>) => {
+		let n = 0;
+		return { ...e, WITNESS_DB: new Proxy(env.WITNESS_DB!, { get: (t, p) => (p === 'prepare' ? (q: string) => {
+			if (!q.includes('INSERT OR IGNORE INTO witness_handovers')) return t.prepare(q);
+			return { bind: (...v: unknown[]) => ({ run: async () => { if (!n++) await meanwhile(); return t.prepare(q).bind(...v).run(); } }) };
+		} : (t[p as keyof D1Database] as (...x: unknown[]) => unknown).bind(t)) }) } as typeof env;
+	};
+	const made = async (e: typeof env) => (await getJson('/v1/witness/keys', e)).handovers as Str[];
+
+	it('is not stored when the old key made a batch in between, which it could not name', async () => {
+		const [a, b, c] = await Promise.all(['witness_test_a', 'witness_test_b', 'c'].map(makeKey));
+		const during = withKey(a, await changeTo(a, b, c, 'planned'));
+		const log = await makeLog('gate');
+		await job(beforeStored(during, async () => {
+			await log.add(withKey(a));
+			await job(withKey(a));
+			await env.WITNESS_DB!.prepare("UPDATE witness_checkpoints SET received_at = '2020-01-01T00:00:00.000Z'").run(); // only the batch is in its way
+		}));
+		expect(await statements()).toHaveLength(1);
+		expect(await made(during)).toEqual([]);
+		await job(during);
+		expect((await made(during))[0].last_batch).toBe('1');
+	});
+
+	it('is not stored when a receipt was dated at or after effective_at in between, also for a lost key', async () => {
+		const [a, b, c] = await Promise.all(['witness_test_a', 'witness_test_b', 'c'].map(makeKey));
+		const during = withKey(a, await changeTo(a, b, c, 'key_lost'));
+		const log = await makeLog();
+		await job(beforeStored(during, async () => { await new Promise((r) => setTimeout(r, 5)); expect((await log.add(withKey(a))).status).toBe(201); }));
+		expect(await made(during)).toEqual([]);
+		await job(during);
+		const [h] = await made(during);
+		expect(h.effective_at > (await receiptsOf(log.query))[0].received_at).toBe(true);
+	});
+
+	it('waits while more receipts wait than one run can put in batches', async () => {
+		const [a, b, c] = await Promise.all(['witness_test_a', 'witness_test_b', 'c'].map(makeKey));
+		const during = withKey(a, await changeTo(a, b, c, 'planned'));
+		await env.WITNESS_DB!.prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 350)
+			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
+			SELECT 'k', 's', n, 'h', '{}', 'sha256:' || n, 'x', '2026-12-01T00:00:00.000Z', 'false', '{"count":"' || n || '"}', 'x' FROM c`).run();
+		await job(during);
+		expect(await made(during)).toEqual([]);
+		await job(during);
+		expect(await made(during)).toHaveLength(1);
+	});
+
+	it('the new key dates no receipt and no batch before it took over, though the clock is behind', async () => {
+		const [a, b, c] = await Promise.all(['witness_test_a', 'witness_test_b', 'c'].map(makeKey));
+		const during = withKey(a, await changeTo(a, b, c, 'planned'));
+		await runWitnessAnchorJob(during, { fetch: noCalendar, upkeep: false, now: new Date(Date.now() + 3600_000) });
+		const [h] = await made(during);
+		const r = (await (await makeLog()).add(during)).body;
+		expect([r.public_key_id, r.received_at >= h.effective_at]).toEqual([b.id, true]);
+		// A batch by itself: its receipt is of another session, dated by this clock.
+		await env.WITNESS_DB!.prepare('DELETE FROM witness_checkpoints').run();
+		await (await makeLog('gate')).add(during);
+		await new Promise((done) => setTimeout(done, 5));
+		await job(during);
+		const [s] = await statements();
+		expect([s.batch.public_key_id, s.batch.created_at >= h.effective_at]).toEqual([b.id, true]);
+	});
+
 	it('is not made, and says why, when anything about it is wrong; the old key signs on', async () => {
 		const [a, b, c, x] = await Promise.all(['witness_test_a', 'witness_test_b', 'c', 'x'].map(makeKey));
 		const good = await changeTo(a, b, c, 'planned');
@@ -370,6 +442,11 @@ describe('witness keys: a planned change', () => {
 			['not from the key in use', set({ from_key: x.pub }), /not start from the key in use/],
 			['the same id', set({ to_key_id: a.id }), /used before/],
 			['no next pledge', set({ next_key_sha256: '' }), /malformed/],
+			// Review round 2, fault 13: these two were stored, for ever.
+			['an id that clients refuse', set({ to_key_id: 'witness 2027 v1' }), /malformed/],
+			['the pledge for the key after it is the new key itself', set({ next_key_sha256: await pledgeOf(b) }), /never be changed again/],
+			['the pledge for the key after it is the old key', set({ next_key_sha256: await pledgeOf(a) }), /never be changed again/],
+			['the id of the key of everything else', set({ to_key_id: env.PUBLIC_KEY_ID }), /signs everything else/],
 		] as [string, Str, RegExp][]) {
 			await expect(job(withKey(a, more)), what).rejects.toThrow(why);
 			expect((await log.add(withKey(a, more))).body.public_key_id, what).toBe(a.id);
