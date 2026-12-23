@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as ed from '@noble/ed25519';
-import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessSql } from '../src';
+import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessAddressReads, witnessSql } from '../src';
 
 // The free witness service's limits (witness-spec/0.7 submit.daily_cap): per log key, per
 // client address, on new keys, and over everybody. Keys are made on each run; addresses
@@ -68,6 +68,7 @@ function isRefusal(r: Awaited<ReturnType<typeof send>>, limit: string, status = 
 	expect(Math.abs(Number(r.headers.get('Retry-After')) - secondsToMidnight())).toBeLessThanOrEqual(5);
 	expect(r.body.retry_after_seconds).toBe(Number(r.headers.get('Retry-After')));
 	expect(r.body.upgrade.plans).toHaveLength(2);
+	expect(r.body.reason).toBe(status === 503 ? 'daily_limit' : undefined);
 }
 
 describe('witness limits: one address', () => {
@@ -151,7 +152,9 @@ describe('witness limits: over everybody', () => {
 	it('the 5,000 stay 503 witness_unavailable, now with Retry-After and the limit\'s name', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		await set('anon', 5000);
-		isRefusal(await send(await knownIdentity(), 1, '203.0.113.22'), 'all_free', 503);
+		const r = await send(await knownIdentity(), 1, '203.0.113.22');
+		isRefusal(r, 'all_free', 503);
+		expect(r.body.message).toContain('used up until 00:00 UTC');
 	});
 
 	it('Headless Oracle\'s daily record has its own count: nobody starves it and it takes nothing', async () => {
@@ -233,6 +236,20 @@ describe('witness limits: counting', () => {
 			// A key the witness knows is not held up by it.
 			expect((await send(await knownIdentity(), 1, '203.0.113.34', metered)).status).toBe(201);
 		}
+	});
+
+	it('a key with thousands of paid rows of today costs no more to refuse', async () => {
+		const id = await makeIdentity();
+		const ip = '203.0.113.35';
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000)
+			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id)
+			SELECT ?1, 'paid', n, 'h', '{}', 'sha256:p' || n, 'x', ?2, 'false', '{}', 'x', 'acct' FROM c`).bind(id.kid, `${today()}T00:00:00.000Z`).run();
+		await set(`new:${await hash(ip)}`, 30);
+		const { meta, results } = await db().prepare(witnessSql().countFree).bind(today(), id.kid, await hash(ip)).all();
+		console.log(`WITNESS_REFUSED_PAID_KEY rows_read=${meta.rows_read}`);
+		expect(results).toEqual([]);
+		expect(meta.rows_read).toBeLessThanOrEqual(60);
+		isRefusal(await send(id, 1, ip), 'new_keys_per_address');
 	});
 
 	it('requests at the same moment cannot pass a limit together', async () => {
@@ -362,6 +379,19 @@ describe('witness limits: reading', () => {
 		await put('cancelled');
 		clearApiKeyCache();
 		for (const k of [raw, raw.replace(/.$/, (c) => (c === '0' ? '1' : '0')), 'x']) isRefusal(await get(listOf('gate'), ip, { Authorization: `Bearer ${k}` }), 'address_reads');
+	});
+
+	it('one isolate remembers 5,000 addresses at most, and asks the store again for one it forgot', async () => {
+		let asked = 0;
+		const store = { prepare: () => ({ bind: () => ({ first: async () => { asked++; return { n: 7 }; } }) }) } as unknown as D1Database;
+		const now = new Date();
+		const first = await witnessAddressReads(asEnv, store, now, 'a0');
+		first.pending = 3;
+		for (let n = 1; n < 5_000; n++) await witnessAddressReads(asEnv, store, now, `a${n}`);
+		expect(await witnessAddressReads(asEnv, store, now, 'a0')).toBe(first);
+		await witnessAddressReads(asEnv, store, now, 'a5000');
+		expect(await witnessAddressReads(asEnv, store, now, 'a0')).toMatchObject({ stored: 7, pending: 0 });
+		expect(asked).toBe(5_002);
 	});
 
 	it('the spec and OpenAPI state it', async () => {

@@ -457,16 +457,18 @@ describe('witness: GET /v1/witness/checkpoints', () => {
 });
 
 // ─── Store unavailable and the daily cap ─────────────────────────────────────
+// CHANGED (0.7): error is as before; reason and message are new and never those of the daily limit.
+const STORE_DOWN = { error: 'witness_unavailable', reason: 'store_unavailable', message: expect.any(String) };
 describe('witness: fail closed when the store is unavailable', () => {
 	it('POST and GET with WITNESS_DB unbound return 503 witness_unavailable', async () => {
 		const id = await makeIdentity();
 		const unbound = { ...testEnv, WITNESS_DB: undefined };
 		const p = await post(bodyFor(await makeCheckpoint(id), jwkFor(id)), {}, unbound);
 		expect(p.status).toBe(503);
-		expect(await p.json()).toEqual({ error: 'witness_unavailable' });
+		expect(await p.json()).toEqual(STORE_DOWN);
 		const g = await call(`${PATH}?kid=${id.kid}&session_id=test-session`, {}, unbound);
 		expect(g.status).toBe(503);
-		expect(await g.json()).toEqual({ error: 'witness_unavailable' });
+		expect(await g.json()).toEqual(STORE_DOWN);
 	});
 
 	it('the witness does not use HALT_ARCHIVE: unbinding it changes nothing', async () => {
@@ -1133,7 +1135,7 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 	it('H4a CONTROL: a 503 for an unavailable store carries no upgrade object (buying cannot fix it)', async () => {
 		const res = await post((await newBody()).body, {}, { ...testEnv, WITNESS_DB: undefined });
 		expect(res.status).toBe(503);
-		expect(await res.json()).toEqual({ error: 'witness_unavailable' });
+		expect(await res.json()).toEqual(STORE_DOWN);
 	});
 
 	it('H4a: a paid key over its daily quota gets the same upgrade object on its 429', async () => {

@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext, createScheduledController, runInDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import worker, {
-	edgeCaseCount, clearOverrideCache, clearApiKeyCache, getISOWeek, signPayload,
+	edgeCaseCount, clearOverrideCache, clearApiKeyCache, ensureWitnessSchema, getISOWeek, signPayload,
 	clearHaltArchiveSchemaCache, runHaltArchiveCapture, buildHaltArchiveDigest,
 	haltDigestFinalAt, haltDigestRefusal,
 	parseNasdaqHaltItems, ensureHaltArchiveSchema,
@@ -4854,6 +4854,33 @@ describe('GET /v5/account', () => {
 			expect(body).toHaveProperty('key_prefix', ACCOUNT_KEY.substring(0, 14));
 		} finally {
 			await env.ORACLE_API_KEYS.delete(hash);
+		}
+	});
+
+	it('an Evidence plan key is told its receipts a day and how many are used; no other plan is, and no key or hash is shown', async () => {
+		const hash = await sha256Hex(ACCOUNT_KEY);
+		const get = async () => fetchJSON('/v5/account', { headers: { 'X-Oracle-Key': ACCOUNT_KEY } });
+		const day = new Date().toISOString().slice(0, 10);
+		try {
+			for (const [plan, quota] of [['evidence_starter', 1000], ['evidence', 3000]] as const) {
+				await env.ORACLE_API_KEYS.put(hash, JSON.stringify({ plan, status: 'active' }));
+				clearApiKeyCache();
+				await ensureWitnessSchema(env);
+				await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
+				const fresh = await get();
+				expect(fresh).toEqual({ plan, status: 'active', key_prefix: ACCOUNT_KEY.substring(0, 14), witness: { receipts_per_day: quota, receipts_used_today: 0, resets_in_seconds: expect.any(Number) } });
+				await env.WITNESS_DB!.prepare('INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, 7), (?, ?, 9)').bind(day, hash.slice(0, 32), day, 'anon').run();
+				const used = await get() as { witness: Record<string, number> };
+				expect(used.witness.receipts_used_today).toBe(7);
+				expect(used.witness.resets_in_seconds).toBeGreaterThan(0);
+				expect(JSON.stringify(used)).not.toContain(hash.slice(0, 32));
+			}
+			await env.ORACLE_API_KEYS.put(hash, JSON.stringify({ plan: 'pro', status: 'active' }));
+			clearApiKeyCache();
+			expect(await get()).not.toHaveProperty('witness');
+		} finally {
+			await env.ORACLE_API_KEYS.delete(hash);
+			clearApiKeyCache();
 		}
 	});
 

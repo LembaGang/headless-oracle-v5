@@ -6060,12 +6060,14 @@ const WITNESS_COUNT_ONE_SQL =
 // and anon (all of them together); for a key first seen today also new-keys, and with its
 // first checkpoint new:<hash> (new keys of this address) and first:<kid>, which marks it.
 // How new a key is: 2 this is its first checkpoint ever; 1 its first was today; 0 it was
-// here before. The checkpoint table is asked only until the key has a counter row today.
+// here before. The checkpoint table is asked only until the key has a counter row today, and
+// for 20 rows at most (a session's lowest counts come first): a key whose paid rows of today
+// are many would otherwise cost them all again at each refused request.
 const WITNESS_COUNT_FREE_SQL =
 	`WITH k(new) AS MATERIALIZED (SELECT CASE
 		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'first:' || ?2) THEN 1
 		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'key:' || ?2) THEN 0
-		WHEN EXISTS (SELECT 1 FROM witness_checkpoints WHERE kid = ?2 AND +received_at < ?1) THEN 0
+		WHEN EXISTS (SELECT 1 FROM (SELECT received_at FROM witness_checkpoints WHERE kid = ?2 LIMIT 20) WHERE received_at < ?1) THEN 0
 		ELSE 2 END),
 	want(pool, cap, need) AS (VALUES
 		('key:' || ?2,   ${WITNESS_KEY_DAILY_FREE},     0),
@@ -6095,6 +6097,15 @@ const WITNESS_LIMITS = {
 	all_free:             `The safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together is reached.`,
 } as const;
 type WitnessLimit = keyof typeof WITNESS_LIMITS;
+// What a 503 witness_unavailable is about, in its member reason. daily_limit carries limit,
+// retry_after_seconds and upgrade as well.
+const WITNESS_UNAVAILABLE_REASONS = {
+	daily_limit:       'The free limit for everybody is used up until 00:00 UTC. An Evidence plan key still gets a receipt now (see upgrade).',
+	store_unavailable: 'The witness\'s store or key store cannot answer at the moment. Send the request again shortly; a checkpoint sent twice is stored once.',
+	try_again:         'Something changed while this request was being handled, and nothing was stored. Send it again now.',
+} as const;
+const witnessUnavailable = (reason: keyof typeof WITNESS_UNAVAILABLE_REASONS) => ({ error: 'witness_unavailable', reason, message: WITNESS_UNAVAILABLE_REASONS[reason] });
+const WITNESS_STORE_DOWN = witnessUnavailable('store_unavailable');
 
 // The address as the counters keep it: a keyed hash that changes every UTC day, so that a
 // copy of the database holds no address and does not show the same one on two days. The
@@ -6140,10 +6151,11 @@ const WITNESS_READ_LIMIT        = 'address_reads';
 // page), so an address costs at most 800 writes a day. An isolate can so be this much
 // behind, and requests that arrive together can each read one page too many.
 const WITNESS_ADDRESS_READ_FLUSH = 500;
-interface WitnessReads { day: string; pool: string; stored: number; pending: number }
+const WITNESS_ADDRESSES_REMEMBERED = 5_000;
+export interface WitnessReads { day: string; pool: string; stored: number; pending: number }
 let _witnessReads = new Map<string, WitnessReads>();
 let _witnessReadsDay = '';
-async function witnessAddressReads(env: Env, db: D1Database, now: Date, clientKey: string): Promise<WitnessReads> {
+export async function witnessAddressReads(env: Env, db: D1Database, now: Date, clientKey: string): Promise<WitnessReads> {
 	const day = now.toISOString().slice(0, 10);
 	if (_witnessReadsDay !== day) {
 		_witnessReads = new Map();
@@ -6152,6 +6164,8 @@ async function witnessAddressReads(env: Env, db: D1Database, now: Date, clientKe
 	const pool = `read:${await witnessAddressHash(env, day, clientKey)}`;
 	let reads = _witnessReads.get(pool);
 	if (!reads) {
+		// Forgets at most 500 uncounted rows for each address; an isolate's memory is finite.
+		if (_witnessReads.size >= WITNESS_ADDRESSES_REMEMBERED) _witnessReads.clear();
 		const row = await db.prepare(`SELECT n FROM witness_usage WHERE day = ? AND pool = ?`).bind(day, pool).first<{ n: number }>();
 		reads = { day, pool, stored: row?.n ?? 0, pending: 0 };
 		_witnessReads.set(pool, reads);
@@ -6170,6 +6184,20 @@ async function countWitnessAddressReads(db: D1Database, reads: WitnessReads, row
 	} catch {
 		reads.pending += n;
 	}
+}
+
+// For GET /v5/account: what a client needs to pace itself. Nothing for other plans.
+async function witnessAccountQuota(env: Env, plan: string, keyHash: string, now: Date): Promise<{ witness?: { receipts_per_day: number; receipts_used_today: number | null; resets_in_seconds: number } }> {
+	if (!EVIDENCE_PLANS.has(plan)) return {};
+	let used: number | null = null;
+	try {
+		await ensureWitnessSchema(env);
+		const row = await env.WITNESS_DB!.prepare(`SELECT n FROM witness_usage WHERE day = ? AND pool = ?`).bind(now.toISOString().slice(0, 10), keyHash.slice(0, 32)).first<{ n: number }>();
+		used = row?.n ?? 0;
+	} catch (err: unknown) {
+		console.error(`WITNESS_ACCOUNT_USAGE_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+	}
+	return { witness: { receipts_per_day: EVIDENCE_PLAN_QUOTA[plan as EvidencePlan], receipts_used_today: used, resets_in_seconds: secondsToUtcMidnight(now) } };
 }
 
 function secondsToUtcMidnight(t: Date): number {
@@ -6602,7 +6630,7 @@ const WITNESS_SPEC_DOC = {
 			'409': 'Only for a witness log: the checkpoint is behind the latest one signed for it or beside it, or a proof from that one was not sent (see witness_logs).',
 			'422': 'Only for a witness log: consistency_proof_invalid, the proof sent does not show that the checkpoint extends the latest one (see witness_logs).',
 			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC: with no Authorization header, a free limit is used up and the member limit names it (see daily_cap); with one, the account has used its quota (see accounts).',
-			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the safety limit over all anonymous callers is reached (see daily_cap). { "error": "witness_key_unconfigured" } with Retry-After: only for a witness log, the witness has no key to sign its receipts with at the moment (see keys). When the safety limit is the reason, the body also carries upgrade (see upgrade), limit "all_free" and retry_after_seconds, and Retry-After is set. No receipt is ever returned for a checkpoint that was not stored.',
+			'503': '{ "error": "witness_unavailable", "reason", "message" }. reason "daily_limit": the safety limit over all anonymous callers is reached until 00:00 UTC (see daily_cap); "store_unavailable": the store or key store cannot answer, try again shortly; "try_again": the log or the witness\'s key changed while the request was handled, send it again now (Retry-After 1). { "error": "witness_key_unconfigured" } with Retry-After: only for a witness log, the witness has no key to sign its receipts with at the moment (see keys). With daily_limit the body also carries upgrade (see upgrade), limit "all_free" and retry_after_seconds, and Retry-After is set. No receipt is ever returned for a checkpoint that was not stored.',
 		},
 		paid_lane: {
 			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the paid lane does not apply and the POST is never asked to pay for a checkpoint; over a limit it gets the 429 or 503 listed in responses.',
@@ -8098,7 +8126,8 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		r.headers.delete('X-RateLimit-Reset');
 		return r;
 	};
-	const unavailable = () => wj({ error: 'witness_unavailable' }, 503);
+	const unavailable = () => wj(WITNESS_STORE_DOWN, 503);
+	const tryAgain = () => wj({ ...witnessUnavailable('try_again'), retry_after_seconds: 1 }, 503, { 'Retry-After': '1' });
 	const clientKey = witnessClientKey(request.headers.get('CF-Connecting-IP'));
 
 	// Workers Rate Limiting binding: no KV write per request. Counts are kept per
@@ -8176,7 +8205,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const retryAfter = secondsToUtcMidnight(now);
 		return wj({
 			error: 'quota_exceeded', limit: WITNESS_READ_LIMIT,
-			message: `This network address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows of receipts and batches this UTC day, the most one may for free. It resets at 00:00 UTC; go on then from the same after. An Evidence plan key has no such limit.`,
+			message: `This network address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows of receipts and batches this UTC day, the most one may for free. It resets at 00:00 UTC; go on then from the same after. Everybody behind the address shares this: another address, or an Evidence plan key, can go on now.`,
 			retry_after_seconds: retryAfter, upgrade: witnessUpgrade(),
 		}, 429, { 'Retry-After': String(retryAfter) });
 	};
@@ -8461,7 +8490,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 				return paymentChallenge(`${WITNESS_LIMITS[limit]} Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`);
 			}
 			// Status and error unchanged since 0.5 for this limit (spec: 503 witness_unavailable).
-			if (limit === 'all_free') return wj({ error: 'witness_unavailable', limit, ...until }, 503, { 'Retry-After': String(retryAfter) });
+			if (limit === 'all_free') return wj({ ...witnessUnavailable('daily_limit'), limit, ...until }, 503, { 'Retry-After': String(retryAfter) });
 			return quotaExceeded(`${WITNESS_LIMITS[limit]} It resets at 00:00 UTC.`, limit);
 		};
 		let counted: string[] = [];
@@ -8493,7 +8522,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 				counted = got.results.map((r) => r.pool);
 				if (counted.length === 0) {
 					const limit = await witnessFullLimit(db, day, kid, address);
-					if (limit === null) return unavailable();
+					if (limit === null) return tryAgain();
 					_witnessOverLimit.set({ log_key: `key:${kid}`, address: `addr:${address}`, all_free: 'anon', new_keys_per_address: `new:${address}`, new_keys: 'new-keys' }[limit], limit);
 					return refuseFree(limit);
 				}
@@ -8553,7 +8582,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 				const refusal = await witnessLogRefusal(checked.count, lastEntryHash, held, checked.proof);
 				if (refusal) return refuseLog(refusal, held);
 				// Or the witness's key changed in between: the next try is signed by the new one.
-				return wj({ error: 'witness_unavailable', retry_after_seconds: 1 }, 503, { 'Retry-After': '1' });
+				return tryAgain();
 			}
 			return unavailable();
 		}
@@ -13667,7 +13696,7 @@ const OPENAPI_SPEC = {
 							docs:                { type: 'string' },
 						},
 					} } } },
-					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the safety limit over all anonymous callers is reached. witness_key_unconfigured: only for a witness log, no key to sign its receipt with. No receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'503': { description: 'witness_unavailable, with reason: daily_limit (the safety limit over all anonymous callers is reached until 00:00 UTC; retry_after_seconds says how long), store_unavailable (the store or key store cannot answer) or try_again (send it again now). witness_key_unconfigured: only for a witness log, no key to sign its receipt with. No receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},
 			get: {
@@ -13971,12 +14000,14 @@ const OPENAPI_SPEC = {
 			get: {
 				tags:        ['Key Management'],
 				summary:     'Account info for the calling API key',
-				description: 'Returns plan, status, and key_prefix for the authenticated key. Use to verify subscription status.',
+				description: 'Returns plan, status, and key_prefix for the authenticated key. Use to verify subscription status. For an Evidence plan also witness: how many new receipts the plan allows in a UTC day, how many are used, and the seconds until the count starts again.',
 				security:    [{ ApiKeyAuth: [] }],
 				responses: {
 					'200': {
 						description: 'Account info',
-						content: { 'application/json': { schema: { type: 'object', required: ['plan', 'status', 'key_prefix'], properties: { plan: { type: 'string', example: 'pro' }, status: { type: 'string', enum: ['active', 'suspended', 'cancelled'] }, key_prefix: { type: 'string', nullable: true, example: 'ok_live_a1b2c3' } } } } },
+						content: { 'application/json': { schema: { type: 'object', required: ['plan', 'status', 'key_prefix'], properties: { plan: { type: 'string', example: 'pro' }, status: { type: 'string', enum: ['active', 'suspended', 'cancelled'] }, key_prefix: { type: 'string', nullable: true, example: 'ok_live_a1b2c3' },
+							witness: { type: 'object', description: 'Only for an Evidence plan.', required: ['receipts_per_day', 'receipts_used_today', 'resets_in_seconds'], properties: { receipts_per_day: { type: 'integer', example: EVIDENCE_PLAN_QUOTA.evidence_starter }, receipts_used_today: { type: 'integer', nullable: true, description: 'null when the store cannot say.' }, resets_in_seconds: { type: 'integer' } } },
+						} } } },
 					},
 					'401': { description: 'Missing API key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'402': { description: 'Payment required — subscription suspended or cancelled', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
@@ -20058,7 +20089,7 @@ export default {
 			}
 
 			// ── GET /v5/account — account info for the calling key ────────
-			// Requires X-Oracle-Key. Returns { plan, status, key_prefix }.
+			// Requires X-Oracle-Key. Returns { plan, status, key_prefix }, and witness for an Evidence plan.
 			if (url.pathname === '/v5/account') {
 				const apiKey = request.headers.get('X-Oracle-Key');
 				if (!apiKey) {
@@ -20085,7 +20116,7 @@ export default {
 					const cached = await env.ORACLE_API_KEYS.get(keyHash);
 					if (cached) {
 						const data = JSON.parse(cached) as { plan: string; status: string };
-						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: apiKey.substring(0, 14) }));
+						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: apiKey.substring(0, 14), ...await witnessAccountQuota(env, data.plan, keyHash, now) }));
 					}
 				}
 
@@ -20098,7 +20129,7 @@ export default {
 						.eq('key_hash', keyHash)
 						.single();
 					if (data) {
-						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: data.key_prefix }));
+						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: data.key_prefix, ...await witnessAccountQuota(env, data.plan, keyHash, now) }));
 					}
 				}
 
