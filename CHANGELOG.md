@@ -17,6 +17,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - An invalid consistency proof is 422 `consistency_proof_invalid` (was 409, never deployed), with `latest`; the other refusals of a witness log stay 409.
 - A witness log's submission in which an object names a member twice is 400 `bad_request`; before, the last value counted. Other sessions are unchanged.
 - The watchdog names `watchdog_witness_store` when the witness database is over 350 MB or at least 2.5 million rows were read from it in a UTC day, both as D1 reports them. `/record` says only that a level is passed; the figures are in the mail and the log.
+- `GET /v1/witness/keys`: the key that signs now, those it replaced, and the signed handover for each change of key (`witness.key-handover/1`; none yet). A changed signing key works in the middle of a log: every route returns each receipt and batch statement as stored, with the id of the key that signed it. `/v5/keys` is unchanged.
 - The watchdog names `watchdog_witness_anchors` on `/record` when a receipt has had no batch for two hours, or a batch's proof is open after 48.
 
 ### Changed (2026-12-21, deployed `8f15ea13`)

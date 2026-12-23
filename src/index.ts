@@ -5964,6 +5964,14 @@ type WitnessLogRefusal = keyof typeof WITNESS_LOG_REFUSALS;
 // proof, another log or a smaller count is 409.
 const witnessLogRefusalStatus = (error: WitnessLogRefusal): 409 | 422 => (error === 'consistency_proof_invalid' ? 422 : 409);
 
+// Changes of the witness's signing key (GET /v1/witness/keys). A handover says that a key
+// takes over from the one before. It is believed because the new key's SHA-256 was pledged
+// beforehand, in the client's package or in the handover before, while its private half lay
+// offline: whoever steals the key in use can so move nothing. Signed by the new key over the
+// JCS bytes without signature. Empty until the first change; oldest first, never removed.
+const WITNESS_HANDOVER_FIELDS = ['type', 'witness', 'from_key_id', 'from_key', 'to_key_id', 'to_key', 'effective_at', 'reason', 'next_key_sha256'];
+const WITNESS_HANDOVERS: readonly Record<string, string>[] = [];
+
 // Receipt batches (v0.7); the job is runWitnessAnchorJob.
 const WITNESS_ANCHOR_TYPE       = 'witness.anchor/1';
 const WITNESS_ANCHOR_PROOF_TYPE = 'witness.anchor-proof/1';
@@ -6594,13 +6602,25 @@ const WITNESS_SPEC_DOC = {
 			checkpoint_ts:     'The checkpoint\'s ts.',
 			checkpoint_sha256: 'sha256:<lowercase hex SHA-256 over the UTF-8 JCS bytes of the full signed checkpoint, sig included>',
 			fork:              '"true" or "false", set on a best-effort basis at issue time. It is not the detection mechanism; comparing receipts is.',
-			public_key_id:     'The id of the Headless Oracle signing key, currently key_2026_v1.',
+			public_key_id:     'The id of the Headless Oracle key that signed it, currently key_2026_v1.',
 			extends_count:     'Only in receipts whose session_id begins with "wl1-", and signed like the rest: how many entries the log\'s latest receipt covered when this checkpoint was shown to extend it, as a decimal string; "0" for the log\'s first (see submit.witness_logs).',
 			signature:         'Lowercase hex, 128 chars.',
 		},
 		all_values_are_strings: true,
 		signing: 'All fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. For a flat object whose values are all strings these bytes are identical to RFC 8785 JCS, so a verifier may use either.',
 		public_key: 'Take public_key (hex, 32 raw bytes) of the keys[] entry in GET https://api.headlessoracle.com/v5/keys whose key_id equals public_key_id, and pin it.',
+	},
+	keys: {
+		method: 'GET',
+		path:   '/v1/witness/keys',
+		response: '200 { "keys": [{ key_id, algorithm, format, public_key, valid_from, valid_until }], "handovers": [...] }: the key that signs now, then those it replaced, newest first, and every handover, oldest first (empty until the first change of key). Public, no auth.',
+		rule:   'Each receipt and each batch statement names the key that signed it in public_key_id, and is never signed again: after a change of key the earlier ones still verify under the key they name.',
+		handover: {
+			type:   'witness.key-handover/1',
+			fields: WITNESS_HANDOVER_FIELDS,
+			signing: 'The receipt rule, by to_key. from_key, to_key: 64 lowercase hex. next_key_sha256: sha256:<hex SHA-256 of the 32 raw bytes of the key after to_key>. effective_at: Date.toISOString() form. reason: "planned" or "key_lost_or_stolen".',
+			valid:  'Only if from_key is the last key you hold, the SHA-256 of to_key is the pledge that came with it (pinned with your verifier, or next_key_sha256 of the handover before), and the signature verifies under to_key. A signature by from_key is neither needed nor enough.',
+		},
 	},
 	anchors: {
 		what: `Every ten minutes the receipts that have no batch yet, at most ${WITNESS_ANCHOR_MAX_RECEIPTS}, oldest first, go into one Merkle tree; while more are waiting, one run makes up to ${WITNESS_ANCHOR_MAX_BATCHES}. The witness signs a statement about its root, and the SHA-256 of that statement is submitted to the public OpenTimestamps calendars, which commit it to Bitcoin, usually within hours. Receipts issued before 0.7 were batched the same way when it was deployed; created_at says when.`,
@@ -7760,7 +7780,49 @@ export async function runDispatcher(env: Env, opts: { now?: Date; fetch?: HoFetc
 	return result;
 }
 
-// POST/GET /v1/witness/checkpoints, GET /v1/witness/spec and the receipt batches
+// ─── The witness's signing keys (GET /v1/witness/keys) ──────────────────────
+// Why a chain of handovers must not be served or believed, or null. `pledge` is the one that
+// goes with the first from_key, as "sha256:<hex>". The tests run it over WITNESS_HANDOVERS.
+export async function witnessHandoverFault(handovers: readonly Record<string, string>[], pledge: string): Promise<string | null> {
+	const members = [...WITNESS_HANDOVER_FIELDS, 'signature'].sort();
+	const used = new Set<string>();
+	let last: Record<string, string> | null = null;
+	for (const [i, h] of handovers.entries()) {
+		const fault = (why: string) => `handover ${i + 1}: ${why}`;
+		if (!hasExactlyMembers(h, members) || !Object.values(h).every((v) => typeof v === 'string')) return fault('not exactly the members of witness.key-handover/1');
+		if (h.type !== 'witness.key-handover/1' || h.witness !== WITNESS_NAME) return fault('another type or witness');
+		if (![h.from_key, h.to_key].every((k) => /^[0-9a-f]{64}$/.test(k)) || !/^[0-9a-f]{128}$/.test(h.signature) || !WITNESS_HASH.test(h.next_key_sha256)) return fault('a key, the pledge or the signature is malformed');
+		if (new Date(h.effective_at).toString() === 'Invalid Date' || new Date(h.effective_at).toISOString() !== h.effective_at) return fault('effective_at is not a time');
+		if (h.reason !== 'planned' && h.reason !== 'key_lost_or_stolen') return fault('unknown reason');
+		if (last && (h.from_key !== last.to_key || h.from_key_id !== last.to_key_id)) return fault('does not start from the key before');
+		if (last && h.effective_at <= last.effective_at) return fault('not later than the one before');
+		for (const k of [h.from_key, h.from_key_id]) used.add(k);
+		if (used.has(h.to_key) || used.has(h.to_key_id)) return fault('the new key or its id was used before');
+		if (`sha256:${await hoSha256HexBytes(fromHex(h.to_key))}` !== (last ? last.next_key_sha256 : pledge)) return fault('the new key is not the pledged one');
+		const { signature, ...signed } = h;
+		const ok = await ed.verifyAsync(fromHex(signature), new TextEncoder().encode(witnessJcs(signed)), fromHex(h.to_key), { zip215: false }).catch(() => false);
+		if (!ok) return fault('the signature is not the new key\'s');
+		last = h;
+	}
+	return null;
+}
+
+// The key that signs now, as in /v5/keys, then those it replaced, newest first. The old ones
+// are here and not in /v5/keys, where a reader of market receipts would take them for keys
+// still in use.
+export function witnessKeys(env: Env, handovers: readonly Record<string, string>[] = WITNESS_HANDOVERS) {
+	const entry = (key_id: string, public_key: string, valid_from: string | null, valid_until: string | null) => ({ key_id, algorithm: 'Ed25519', format: 'hex', public_key, valid_from, valid_until });
+	const past = handovers.map((h, i) => entry(h.from_key_id, h.from_key, i ? handovers[i - 1].effective_at : null, h.effective_at)).reverse();
+	return {
+		keys: [
+			entry(env.PUBLIC_KEY_ID || 'key_2026_v1', env.ED25519_PUBLIC_KEY || '', env.PUBLIC_KEY_VALID_FROM || '2026-01-01T00:00:00Z', env.PUBLIC_KEY_VALID_UNTIL || null),
+			...past.filter((k) => k.public_key !== env.ED25519_PUBLIC_KEY),
+		],
+		handovers,
+	};
+}
+
+// POST/GET /v1/witness/checkpoints, GET /v1/witness/spec, /v1/witness/keys and the receipt batches
 // (GET /v1/witness/anchor and /v1/witness/anchors*). Returns null for
 // any other path so the caller's 404 handling applies.
 // hoRecord: Headless Oracle's own daily record, handed over in process and never by a
@@ -7805,6 +7867,10 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	if (url.pathname === '/v1/witness/spec') {
 		if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
 		return wj(WITNESS_SPEC_DOC);
+	}
+	if (url.pathname === '/v1/witness/keys') {
+		if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+		return wj(witnessKeys(env), 200, { 'Cache-Control': 'public, max-age=300' });
 	}
 	// B-445 T3: the stored payment attestation of a paid checkpoint, public.
 	const payMatch = /^\/v1\/witness\/checkpoints\/([^/]+)\/payment$/.exec(url.pathname);
@@ -13330,6 +13396,24 @@ const OPENAPI_SPEC = {
 				description: 'The submission checks and their order, the query and pagination rules, the witness receipt fields and signing rule, and the honest limits of what a witness receipt does and does not detect.',
 				responses: {
 					'200': { description: 'Witness specification', content: { 'application/json': { schema: { type: 'object' } } } },
+				},
+			},
+		},
+		'/v1/witness/keys': {
+			get: {
+				servers:     [{ url: WITNESS_SPEC_DOC.base_url, description: `Witness host; ${WITNESS_SPEC_DOC.base_url_note}` }],
+				tags:        ['Audit'],
+				summary:     'The witness\'s signing keys and their handovers',
+				description: 'The key that signs receipts and batch statements now, those it replaced, and the signed handover for each change. Empty handovers: the key has never changed. The rules a verifier applies are under keys at GET /v1/witness/spec.',
+				responses: {
+					'200': { description: 'Keys and handovers', content: { 'application/json': { schema: {
+						type: 'object',
+						required: ['keys', 'handovers'],
+						properties: {
+							keys:      { type: 'array', items: { type: 'object', required: ['key_id', 'algorithm', 'format', 'public_key', 'valid_from', 'valid_until'] } },
+							handovers: { type: 'array', items: { type: 'object', required: [...WITNESS_HANDOVER_FIELDS, 'signature'] } },
+						},
+					} } } },
 				},
 			},
 		},

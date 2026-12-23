@@ -94,10 +94,16 @@ here is carried forward from an earlier stamp unverified.
   `complete` only once its merkle root matched a block explorer's; the job never touches
   `witness_checkpoints` or a POST; every existing receipt gets a batch in the first runs. A witness log
   (`wl1-` session) gets a receipt only with a consistency proof that it extends its latest one
-  (`witnessLogRefusal`, conditional insert, 409 with `latest`; signed `extends_count`). Free use
-  is counted per log key: `WITNESS_KEY_DAILY_FREE` 600 a UTC day (429), then `WITNESS_DAILY_CAP`
-  5,000 over all anonymous callers (503); the D1 row arithmetic is beside the constants. Suite
-  2463 -> 2524.
+  (`witnessLogRefusal`, conditional insert, 409 with `latest`, 422 for a wrong proof; signed
+  `extends_count`); so its full pages never change and are served from `caches.default`, last
+  page `no-store`. **Never cache another session's page, never insert into a `wl1-` log by any
+  other statement, never re-sign a receipt.** Free use has five UTC-day limits, all served from
+  constants: per log key 600, per address 1,200 and 30 new keys (429 `quota_exceeded` +
+  `limit`), new keys together 2,500 (429), everybody 5,000 (503). One statement
+  (`WITNESS_COUNT_FREE_SQL`) counts in all or none; addresses only as a daily keyed hash; HO's
+  own record counts in `ho-record`. Alarm `watchdog_witness_store` (size, rows read; figures in
+  the mail, not on /record). `GET /v1/witness/keys` + `WITNESS_HANDOVERS` (empty). Suite
+  2463 -> 2554.
 - **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,
   fast-forward). deploy.yml run 50788009651, dispatched on Michael's word "Merge and deploy #58":
   live **`8f15ea13-1677-41cd-939d-b3a9ae4ace23`**, replacing `3883297a`; suite 2463, all three live
@@ -136,21 +142,9 @@ here is carried forward from an earlier stamp unverified.
   **Still open**: a hold whose commit/release never lands (isolate killed, 2s timeout after
   the DO recorded it) costs that IP one trial until the next UTC day; nothing records DO
   latency or failed commits.
-- **2026-12-18: the keyless trial counts only served receipts** (`ece332a`). Live
-  **`5837f5b6-6aee-4213-af8e-0e54b15befaf`** (deploy exit 0, all routes listed; replaced
-  `08f7d30a-e432-4337-86ef-48c8916d8c7c` of 2026-12-12, read with `deployments list`);
-  smoke 11/11; suite **2418 → 2423**. The gate still decides trial-or-402, but the
-  `trial_usage` write is `_trialCommit`, called only after `buildSignedReceipt` returns
-  200 on `/v5/status` (live) or `/v5/status/realtime`: a 400 UNKNOWN_MIC, a 404 under
-  `/v5/status/*` or a Tier 3 500 no longer spends a trial (external report, Optitransfer
-  addendum §4 note 2; note 1 was an unset `ORACLE_PAYMENT_ADDRESS`, no change).
-  `/.well-known/x402` `/v5/status` entries carry `free_trial` (from
-  `FREE_TRIAL_DAILY_LIMIT`). Live, one IP, unpaid: `mic=XXXX` 400, then XNYS 200
-  `X-Trial-Remaining: 2`; the 402 carried a v2 `Payment-Required` (amount 1000,
-  eip155:8453, resource the /v5/status URL). **Open (closed 2026-12-19 by `a5c555aa`, entry above)**: the same run served six trial
-  receipts before the 402 (remaining read 2,1,1,1,1,0): back-to-back requests read a
-  stale `trial_usage` value from KV, so the 3/day limit is not enforced under bursts.
-  Same read-then-write as before; whether this deploy widened it is not measured.
+- **2026-12-18: the keyless trial counts only served receipts** (`ece332a`): moved verbatim to
+  `docs/history/claude-md-moved-2026-12-23.md` (memory-size gate). Rule that stands: the
+  `trial_usage` write happens only after a 200, never for a 400, 404 or 500.
 - **2026-10-09: H6, HO's daily record** (`9fef167`, `4872c72`). Live now **`11372a7c-aedc-4275-8cf2-12417150a942`** (deployed 2026-11-02 from `72fc43f`: B-445, witness-spec/0.6 opt-in x402 lane, paid rows in `payment_json`; read with `npx wrangler deployments list`); suite **1830**; before it `7d172021…` (B-460, `267a7ea`), and `777006a4…` (2026-10-22 from `9d934a9e`, suite 1795, after B-327, B-328, B-321, B-320, B-336, B-335 and B-406); before it `c6af5814-6936-45d0-9803-74c0a70a2b7b` (Y-1b, `0a23780`, read with `npx wrangler deployments list` before the deploy). H6 itself went live as **`f554a775-5615-43e7-aa40-2f5f4b967e01`**
   (09:48:48Z; smoke 11/11; all routes listed incl. new `headlessoracle.com/record*`). The first upload,
   `16ee944c`, exited 1 on routes: this shell carried a stale `CF_API_TOKEN`; redeployed with the
@@ -194,11 +188,11 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2524 main suite as of 2026-12-22 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2554 main suite as of 2026-12-23 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.
-- **Worker**: see the 2026-12-18 entry above for the live version. Previous live
+- **Worker**: see the 2026-12-21 entries above for the live version. Previous live
   versions: `e6eb5b04…` (10-08 10:22Z), `5008e20f…` (10-08), `a32322b5…` (10-07 20:04Z), `2e68085f…` (10-07 08:34Z), `7b3bbfe5…` (10-05, H4a), `dfdeb3b7…` (10-05 09:05Z, H3f), `259a8bdb…` (10-04 20:21Z), `306e1bfe…` (10-04 17:22Z), `63974cb5…` (10-04 13:13Z), `32f367e6…` (2026-10-04 08:02Z), `28f81845…` (2026-10-03, W1-W3), `04c3ff8b…`
   (2026-10-02), `f20ba28c…` (2026-09-24, B-224d/f). The deploys of 09-24, 10-03 and all four of 10-04 each exited 1
   on the B-115 route-listing step after a good upload; benign only while routes are unchanged.
