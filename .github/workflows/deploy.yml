@@ -17,6 +17,9 @@ name: Deploy Worker (on demand)
 #      active, and be the token id pinned in the repository variable
 #      CLOUDFLARE_DEPLOY_TOKEN_ID (the cloud token is not the laptop token, so
 #      package.json config.cloudflareTokenId cannot be the pin here)
+#      Then the witness's own key: refuse while WITNESS_FIRST_PLEDGE_SHA256 is empty in
+#      wrangler.toml (checked first, after step 2) or its secrets are missing
+#      (scripts/witness-deploy-check.mjs)
 #   5. record the version live before the deploy (the rollback target), then
 #      `wrangler deploy --tag <short sha>` with the repository's locked wrangler
 #   6. after the deploy, whatever its exit code (OPERATOR deploy procedure,
@@ -108,6 +111,9 @@ jobs:
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
+
+      - name: Refuse without the pledge for the witness's next key
+        run: node scripts/witness-deploy-check.mjs
 
       # npm ci installs the wrangler pinned in package-lock.json; every wrangler
       # call below uses `npx --no-install`, so no other version can be fetched.
@@ -204,6 +210,12 @@ jobs:
           }
           EOF
           node "$RUNNER_TEMP/token-check.mjs"
+
+      - name: Refuse without the witness's own signing key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/witness-deploy-check.mjs --secrets
 
       # Information for the summary, never a gate: the deploy is safe either way (receipts
       # stored under a refused name stay readable). Reads D1, which the deploy itself does

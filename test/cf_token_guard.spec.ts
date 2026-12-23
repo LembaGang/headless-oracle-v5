@@ -5,6 +5,9 @@
 // identified by the id Cloudflare's verify endpoint returns.
 import { describe, it, expect } from 'vitest';
 import { checkCloudflareToken } from '../scripts/cf-token-guard-core.mjs';
+import { witnessDeployProblem } from '../scripts/witness-deploy-check-core.mjs';
+import toml from '../wrangler.toml?raw';
+import workflow from '../.github/workflows/deploy.yml?raw';
 
 const EXPECTED = '4bfa83d2a7477d4bb9aa65ea12b0cc61';
 const HO_TOKEN = 'ho-token-value-under-test-0001';
@@ -103,5 +106,44 @@ describe('cf token guard: passes', () => {
 		// the caller's env is not mutated
 		expect(env.CF_API_TOKEN).toBe(OTHER_TOKEN);
 		expect(r.tokenId).toBe(EXPECTED);
+	});
+});
+
+// deploy.yml refuses while the witness could not sign, or could never change its key.
+
+const pledged = `[vars]\nPUBLIC_KEY_ID = "key_2026_v1"\nWITNESS_FIRST_PLEDGE_SHA256 = "sha256:${'a'.repeat(64)}"\n`;
+const both = ['ED25519_PRIVATE_KEY', 'WITNESS_LOG_PRIVATE_KEY', 'WITNESS_LOG_KEY_ID'];
+
+describe('the deploy check for the witness\'s key', () => {
+	it('refuses without a well-formed pledge, and says what to run', () => {
+		for (const t of ['', pledged.replace(/"sha256:a+"/, '""'), pledged.replace('sha256:', ''), pledged.replace('aa"', '"'), pledged.replace('WITNESS_FIRST', '# WITNESS_FIRST')]) {
+			expect(witnessDeployProblem(t, null)).toContain('node scripts/witness-next-key.mjs --out');
+		}
+		expect(witnessDeployProblem(pledged, null)).toBeNull();
+	});
+
+	it('refuses while either secret is missing, or their names cannot be read', () => {
+		expect(witnessDeployProblem(pledged, both)).toBeNull();
+		for (const [have, names] of [[[], 'WITNESS_LOG_PRIVATE_KEY and WITNESS_LOG_KEY_ID'], [both.slice(0, 2), 'WITNESS_LOG_KEY_ID'], [[both[0], both[2]], 'WITNESS_LOG_PRIVATE_KEY']] as [string[], string][]) {
+			const why = witnessDeployProblem(pledged, have);
+			expect(why).toContain(`no secret ${names}.`);
+			expect(why).toContain('"Make the witness signing key (on demand, once)" on main with witness-key');
+		}
+	});
+
+	it('lets a change of key through when only the next key is there, and not without it', () => {
+		const changing = `${pledged}WITNESS_KEY_CHANGE = '{"reason":"key_stolen"}'\n`;
+		expect(witnessDeployProblem(changing, ['WITNESS_LOG_NEXT_PRIVATE_KEY'])).toBeNull();
+		expect(witnessDeployProblem(changing, both)).toContain('secret put WITNESS_LOG_NEXT_PRIVATE_KEY');
+	});
+
+	it('refuses a variable that would delete a secret of the witness', () => {
+		expect(witnessDeployProblem(`${pledged}WITNESS_LOG_KEY_ID = "x"\n`, both)).toContain('would delete the secret');
+		expect(toml).not.toMatch(/^WITNESS_LOG_\w+\s*=/m);
+	});
+
+	it('is run by deploy.yml, the secrets part before the deploy step', () => {
+		const at = ['node scripts/witness-deploy-check.mjs\n', 'node scripts/witness-deploy-check.mjs --secrets\n', '--no-install wrangler deploy --tag'].map((x) => workflow.indexOf(x));
+		expect(at.every((x) => x > 0) && at[0] < at[1] && at[1] < at[2]).toBe(true);
 	});
 });

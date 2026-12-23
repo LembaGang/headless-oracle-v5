@@ -15,29 +15,34 @@
 #      (control: the count taken before the first run, not zero, so a dev
 #      server the user has open elsewhere does not make this fail).
 #
-# Windows only: on other platforms the kill path is plain POSIX and this test
-# reports SKIP. Run it from Git for Windows' bash:
+# On Windows run it from Git for Windows' bash. On Linux it needs pgrep; there
+# the first process alone used to be killed, and wrangler and workerd ran on
+# (2026-12-23). Elsewhere it reports SKIP.
 #   bash scripts/test-start-smoke-cleanup.sh
 
 set -uo pipefail
 
-if ! command -v powershell.exe >/dev/null 2>&1; then
-	echo "[test-start-smoke-cleanup] SKIP: not Windows (no powershell.exe)"
+if command -v powershell.exe >/dev/null 2>&1; then
+	ps_listeners() {
+		powershell.exe -NoProfile -Command "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { (\$_.LocalPort -ge 8850 -and \$_.LocalPort -le 8879) -or (\$_.LocalPort -ge 8950 -and \$_.LocalPort -le 8979) } | ForEach-Object { '{0} pid={1}' -f \$_.LocalPort, \$_.OwningProcess }" 2>/dev/null | tr -d '\r'
+	}
+	ps_workerd_count() {
+		powershell.exe -NoProfile -Command "@(Get-Process -Name workerd -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n '
+	}
+
+	# tasklist answers in ~0.1s; PowerShell's start-up (~1s) is too slow to catch
+	# the window between workerd starting and the check finishing.
+	fast_workerd_count() {
+		tasklist.exe //FI "IMAGENAME eq workerd.exe" //NH 2>/dev/null | grep -ci '^workerd.exe' || true
+	}
+elif command -v pgrep >/dev/null 2>&1; then
+	ps_listeners() { for p in $(seq 8850 8879) $(seq 8950 8979); do (: <"/dev/tcp/127.0.0.1/$p") 2>/dev/null && echo "$p"; done; true; }
+	fast_workerd_count() { pgrep -xc workerd || true; }
+	ps_workerd_count() { fast_workerd_count; }
+else
+	echo "[test-start-smoke-cleanup] SKIP: neither powershell.exe nor pgrep"
 	exit 0
 fi
-
-ps_listeners() {
-	powershell.exe -NoProfile -Command "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { (\$_.LocalPort -ge 8850 -and \$_.LocalPort -le 8879) -or (\$_.LocalPort -ge 8950 -and \$_.LocalPort -le 8979) } | ForEach-Object { '{0} pid={1}' -f \$_.LocalPort, \$_.OwningProcess }" 2>/dev/null | tr -d '\r'
-}
-ps_workerd_count() {
-	powershell.exe -NoProfile -Command "@(Get-Process -Name workerd -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n '
-}
-
-# tasklist answers in ~0.1s; PowerShell's start-up (~1s) is too slow to catch
-# the window between workerd starting and the check finishing.
-fast_workerd_count() {
-	tasklist.exe //FI "IMAGENAME eq workerd.exe" //NH 2>/dev/null | grep -ci '^workerd.exe' || true
-}
 
 BEFORE_LISTEN=$(ps_listeners)
 if [ -n "$BEFORE_LISTEN" ]; then
@@ -46,7 +51,7 @@ if [ -n "$BEFORE_LISTEN" ]; then
 	exit 1
 fi
 BEFORE_WORKERD=$(ps_workerd_count)
-echo "[test-start-smoke-cleanup] before: 0 listeners on 8850-8879/8950-8979, ${BEFORE_WORKERD} workerd.exe"
+echo "[test-start-smoke-cleanup] before: 0 listeners on 8850-8879/8950-8979, ${BEFORE_WORKERD} workerd"
 
 for i in 1 2; do
 	echo "[test-start-smoke-cleanup] boot check run $i..."
@@ -107,8 +112,8 @@ if [ -n "$AFTER_LISTEN" ]; then
 	FAILED=1
 fi
 if [ "$AFTER_WORKERD" -gt "$BEFORE_WORKERD" ]; then
-	echo "[test-start-smoke-cleanup] FAIL: workerd.exe count ${BEFORE_WORKERD} before, ${AFTER_WORKERD} after" >&2
+	echo "[test-start-smoke-cleanup] FAIL: workerd count ${BEFORE_WORKERD} before, ${AFTER_WORKERD} after" >&2
 	FAILED=1
 fi
 [ "$FAILED" -eq 0 ] || exit 1
-echo "[test-start-smoke-cleanup] PASS: 0 listeners on 8850-8879/8950-8979, workerd.exe ${BEFORE_WORKERD} before and ${AFTER_WORKERD} after"
+echo "[test-start-smoke-cleanup] PASS: 0 listeners on 8850-8879/8950-8979, workerd ${BEFORE_WORKERD} before and ${AFTER_WORKERD} after"

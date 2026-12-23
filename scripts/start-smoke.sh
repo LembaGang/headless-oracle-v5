@@ -63,8 +63,15 @@ cleanup() {
 				taskkill.exe //PID "$WINPID" //T //F >/dev/null 2>&1 || true
 			fi
 		fi
-		kill "$DEV_PID" 2>/dev/null || true
+		# Elsewhere the worker is a process group of its own (set -m below), named by its
+		# first process: killing that one alone leaves wrangler and workerd running.
+		kill -- "-$DEV_PID" 2>/dev/null || kill "$DEV_PID" 2>/dev/null || true
 		wait "$DEV_PID" 2>/dev/null || true
+		for _ in 1 2 3 4 5 6 7 8 9 10; do
+			kill -0 -- "-$DEV_PID" 2>/dev/null || break
+			sleep 0.5
+		done
+		kill -9 -- "-$DEV_PID" 2>/dev/null || true
 	fi
 	# Second net: if the root died early, its children are orphaned and /T
 	# cannot find them, so close whatever still holds our two ports.
@@ -82,9 +89,11 @@ START=$(date +%s)
 echo "[start-smoke] starting worker on port ${PORT}..."
 # The witness's own signing key, made for this run and kept nowhere (.dev.vars has none).
 WITNESS_KEY=$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')
+set -m # a process group of its own, so that cleanup can stop all of it
 npx wrangler dev --port "$PORT" --local --inspector-port "$INSPECTOR" \
-	--var "WITNESS_LOG_PRIVATE_KEY:$WITNESS_KEY" --var "WITNESS_LOG_KEY_ID:witness_smoke_v1" >"$LOG" 2>&1 &
+	--var "WITNESS_LOG_PRIVATE_KEY:$WITNESS_KEY" --var "WITNESS_LOG_KEY_ID:witness_smoke_v1" >"$LOG" 2>&1 </dev/null &
 DEV_PID=$!
+set +m
 
 # Bounded wait. A worker that cannot boot must fail this loop rather than hang
 # a pre-commit hook forever.
