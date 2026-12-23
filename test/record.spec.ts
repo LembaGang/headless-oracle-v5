@@ -284,9 +284,9 @@ describe('H6 record: witness self-checkpoint', () => {
 		const kid = proofs.witness.checkpoint.kid;
 		const listed = await (await call(`/v1/witness/checkpoints?kid=${kid}&session_id=ho-record`)).json() as { receipts: unknown[] };
 		expect(listed.receipts).toEqual([proofs.witness.receipt]);
-		// It counted against the anonymous pool like anyone's checkpoint.
-		const used = await env.WITNESS_DB!.prepare("SELECT n FROM witness_usage WHERE pool = 'anon'").first<{ n: number }>();
-		expect(used?.n).toBe(1);
+		// CHANGED (0.7, address limits): it has its own count and is in no other (was in 'anon').
+		const { results: used } = await env.WITNESS_DB!.prepare('SELECT pool, n FROM witness_usage').all();
+		expect(used).toEqual([{ pool: 'ho-record', n: 1 }]);
 		// Control: another kid has no receipts.
 		const none = await (await call(`/v1/witness/checkpoints?kid=${'B'.repeat(43)}&session_id=ho-record`)).json() as { receipts: unknown[] };
 		expect(none.receipts).toEqual([]);

@@ -74,7 +74,8 @@ async function verifies(receipt: Record<string, string>): Promise<boolean> {
 }
 const db = () => env.WITNESS_DB!;
 const rows = async () => (await db().prepare('SELECT count, last_entry_hash, receipt_json FROM witness_checkpoints ORDER BY count, last_entry_hash').all<{ count: number; last_entry_hash: string; receipt_json: string }>()).results;
-const usage = async () => Object.fromEntries((await db().prepare('SELECT pool, n FROM witness_usage').all<{ pool: string; n: number }>()).results.map((r) => [r.pool, r.n]));
+// The key's count and the one over all anonymous callers; the others are in witness_limits.spec.ts.
+const usage = async () => Object.fromEntries((await db().prepare("SELECT pool, n FROM witness_usage WHERE pool = 'anon' OR pool LIKE 'key:%'").all<{ pool: string; n: number }>()).results.map((r) => [r.pool, r.n]));
 
 beforeEach(async () => {
 	clearWitnessSchemaCache();

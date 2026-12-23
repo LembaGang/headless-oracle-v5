@@ -1,0 +1,300 @@
+import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as ed from '@noble/ed25519';
+import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessSql } from '../src';
+
+// The free witness service's limits (witness-spec/0.7 submit.daily_cap): per log key, per
+// client address, on new keys, and over everybody. Keys are made on each run; addresses
+// are from the documentation ranges.
+
+const PATH = '/v1/witness/checkpoints';
+const enc = new TextEncoder();
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const b64u = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const sortedJson = (o: Record<string, unknown>) => JSON.stringify(Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]])));
+const sha = async (s: string) => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+
+type Limiter = { limit: (o: { key: string }) => Promise<{ success: boolean }> };
+const allow: Limiter = { limit: async () => ({ success: true }) };
+const testEnv: Record<string, unknown> = { ...(env as unknown as Record<string, unknown>), WITNESS_POST_RL: allow, WITNESS_GET_RL: allow, WITNESS_ACCT_RL: allow };
+const asEnv = testEnv as unknown as typeof env;
+const db = () => env.WITNESS_DB!;
+const today = () => new Date().toISOString().slice(0, 10);
+
+interface Identity { sk: Uint8Array; x: string; kid: string }
+async function makeIdentity(): Promise<Identity> {
+	const sk = ed.utils.randomSecretKey();
+	const x = b64u(await ed.getPublicKeyAsync(sk));
+	return { sk, x, kid: b64u(await sha(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`)) };
+}
+const jwk = (id: Identity) => ({ kty: 'OKP', crv: 'Ed25519', x: id.x });
+async function checkpoint(id: Identity, count: number, session = 'limits') {
+	const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count, last_entry_hash: `sha256:${hex(await sha(`${session} ${count}`))}`, ts: '2026-12-23T00:00:00.000Z', kid: id.kid };
+	return { ...unsigned, sig: b64u(await ed.signAsync(enc.encode(sortedJson(unsigned)), id.sk)) };
+}
+async function send(id: Identity, count: number, ip: string | null, x: { headers?: Record<string, string>; env?: Record<string, unknown>; session?: string } = {}) {
+	const ctx = createExecutionContext();
+	const res = await worker.fetch(new Request(`http://example.com${PATH}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', ...(ip ? { 'CF-Connecting-IP': ip } : {}), ...x.headers },
+		body: JSON.stringify({ checkpoint: await checkpoint(id, count, x.session), public_key_jwk: jwk(id) }),
+	}), (x.env ?? testEnv) as unknown as typeof env, ctx);
+	await waitOnExecutionContext(ctx);
+	return { status: res.status, body: await res.json() as Record<string, any>, headers: res.headers };
+}
+// A key this witness knew before today: one receipt from an earlier day.
+async function knownIdentity(): Promise<Identity> {
+	const id = await makeIdentity();
+	await db().prepare(`INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at) VALUES (?, 'before', 1, 'h', '{}', ?, 'x', '2026-12-01T23:59:59.999Z', 'false', '{}', 'x')`)
+		.bind(id.kid, `sha256:${id.kid}`).run();
+	return id;
+}
+const set = (pool: string, n: number) => db().prepare('INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?) ON CONFLICT (day, pool) DO UPDATE SET n = excluded.n').bind(today(), pool, n).run();
+const usage = async () => Object.fromEntries((await db().prepare('SELECT pool, n FROM witness_usage ORDER BY pool').all<{ pool: string; n: number }>()).results.map((r) => [r.pool, r.n]));
+const stored = async () => (await db().prepare("SELECT count(*) AS c FROM witness_checkpoints WHERE session_id != 'before'").first<{ c: number }>())!.c;
+const hash = (ip: string) => witnessAddressHash(asEnv, today(), ip);
+
+beforeEach(async () => {
+	clearWitnessSchemaCache();
+	clearApiKeyCache();
+	await ensureWitnessSchema(asEnv);
+	for (const t of ['witness_checkpoints', 'witness_usage']) await db().prepare(`DELETE FROM ${t}`).run();
+});
+afterEach(() => vi.restoreAllMocks());
+
+const secondsToMidnight = () => { const t = new Date(); return (Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1) - t.getTime()) / 1000; };
+function isRefusal(r: Awaited<ReturnType<typeof send>>, limit: string, status = 429) {
+	expect([r.status, r.body.error, r.body.limit]).toEqual([status, status === 429 ? 'quota_exceeded' : 'witness_unavailable', limit]);
+	expect(Math.abs(Number(r.headers.get('Retry-After')) - secondsToMidnight())).toBeLessThanOrEqual(5);
+	expect(r.body.retry_after_seconds).toBe(Number(r.headers.get('Retry-After')));
+	expect(r.body.upgrade.plans).toHaveLength(2);
+}
+
+describe('witness limits: one address', () => {
+	it('has 1,200 a day over all its log keys; the next is 429, another address is not touched', async () => {
+		const [a, b, c] = [await knownIdentity(), await knownIdentity(), await knownIdentity()];
+		await set(`addr:${await hash('203.0.113.5')}`, 1199);
+		expect((await send(a, 1, '203.0.113.5')).status).toBe(201);
+		isRefusal(await send(b, 1, '203.0.113.5'), 'address');
+		expect((await send(b, 1, '203.0.113.6')).status).toBe(201);
+		expect((await send(c, 1, '203.0.113.6')).status).toBe(201);
+		expect(await usage()).toMatchObject({ [`addr:${await hash('203.0.113.5')}`]: 1200, [`addr:${await hash('203.0.113.6')}`]: 2, anon: 3 });
+	});
+
+	it('may bring 30 new log keys a day; keys the witness knows go on, and are not counted as new', async () => {
+		const ids = await Promise.all(Array.from({ length: 31 }, makeIdentity));
+		for (const id of ids.slice(0, 30)) expect((await send(id, 1, '203.0.113.7')).status).toBe(201);
+		const before = [await usage(), await stored()];
+		isRefusal(await send(ids[30], 1, '203.0.113.7'), 'new_keys_per_address');
+		expect([await usage(), await stored()]).toEqual(before);
+		expect((await send(ids[0], 2, '203.0.113.7')).status).toBe(201);
+		const known = await knownIdentity();
+		expect((await send(known, 1, '203.0.113.7')).status).toBe(201);
+		expect((await send(ids[30], 1, '203.0.113.8')).status).toBe(201);
+		const u = await usage();
+		expect([u[`new:${await hash('203.0.113.7')}`], u[`new:${await hash('203.0.113.8')}`], u['new-keys'], u.anon]).toEqual([30, 1, 32, 33]);
+		expect(u[`first:${known.kid}`]).toBeUndefined();
+	});
+
+	it('is an IPv6 /64, or the IPv4 address an IPv4-mapped one names; X-Original-IP is not read', async () => {
+		const id = await knownIdentity();
+		for (const [n, ip] of ['2001:db8:1:2::1', '2001:0db8:0001:0002:ffff:0:0:9', '2001:db8:1:3::1', '198.51.100.4', '::ffff:198.51.100.4'].entries()) {
+			expect((await send(id, n + 1, ip, { headers: { 'X-Original-IP': `10.0.0.${n}` } })).status).toBe(201);
+		}
+		const u = await usage();
+		expect([u[`addr:${await hash('2001:db8:1:2::/64')}`], u[`addr:${await hash('2001:db8:1:3::/64')}`], u[`addr:${await hash('198.51.100.4')}`]]).toEqual([2, 1, 2]);
+		expect(Object.keys(u).filter((p) => p.startsWith('addr:'))).toHaveLength(3);
+	});
+
+	it('requests without CF-Connecting-IP share one address and its limits', async () => {
+		const [a, b] = [await knownIdentity(), await knownIdentity()];
+		await set(`addr:${await hash('none')}`, 1199);
+		expect((await send(a, 1, null)).status).toBe(201);
+		isRefusal(await send(b, 1, null, { headers: { 'X-Original-IP': '10.0.0.1' } }), 'address');
+	});
+
+	it('is stored only as a keyed hash that changes daily, and is in no table and no log line', async () => {
+		const lines: string[] = [];
+		for (const m of ['log', 'error', 'warn', 'info'] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
+		const id = await knownIdentity();
+		await set(`addr:${await hash('203.0.113.9')}`, 1199);
+		await send(id, 1, '203.0.113.9');
+		await send(id, 2, '203.0.113.9');
+		await set('anon', 5000);
+		await send(id, 3, '203.0.113.10');
+		await send(id, 3, '2001:db8:aa:bb::7');
+		const dump = JSON.stringify([(await db().prepare('SELECT * FROM witness_usage').all()).results, (await db().prepare('SELECT * FROM witness_checkpoints').all()).results, lines]);
+		expect(dump).toContain(`addr:${await hash('203.0.113.9')}`);
+		expect(lines.join()).toContain('WITNESS_DAILY_CAP_REACHED');
+		expect(dump).not.toMatch(/203\.0\.113|2001:db8:aa/);
+		// Another day, another address or another key: another hash.
+		const h = await hash('203.0.113.9');
+		expect(h).toMatch(/^[0-9a-f]{32}$/);
+		const others = [await witnessAddressHash(asEnv, '2026-12-24', '203.0.113.9'), await hash('203.0.113.10'), await witnessAddressHash({ ...asEnv, ED25519_PRIVATE_KEY: 'ab'.repeat(32) }, today(), '203.0.113.9')];
+		expect(new Set([h, ...others]).size).toBe(4);
+	});
+});
+
+describe('witness limits: over everybody', () => {
+	it('log keys first seen today use at most 2,500 of the 5,000; the others go on', async () => {
+		const early = await makeIdentity();
+		expect((await send(early, 1, '203.0.113.20')).status).toBe(201);
+		await set('new-keys', 2500);
+		await set('anon', 2500);
+		isRefusal(await send(await makeIdentity(), 1, '203.0.113.21'), 'new_keys');
+		// A key that began today is new until midnight.
+		isRefusal(await send(early, 2, '203.0.113.20'), 'new_keys');
+		expect((await send(await knownIdentity(), 1, '203.0.113.21')).status).toBe(201);
+		expect(await usage()).toMatchObject({ 'new-keys': 2500, anon: 2501 });
+	});
+
+	it('the 5,000 stay 503 witness_unavailable, now with Retry-After and the limit\'s name', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await set('anon', 5000);
+		isRefusal(await send(await knownIdentity(), 1, '203.0.113.22'), 'all_free', 503);
+	});
+
+	it('Headless Oracle\'s daily record has its own count: nobody starves it and it takes nothing', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const ho = await makeIdentity();
+		const record = async (n: number, e = asEnv) => submitHoRecordCheckpoint(e, await checkpoint(ho, n, 'ho-record'), jwk(ho), new Date());
+		for (const [p, n] of [['anon', 5000], ['new-keys', 2500], [`addr:${await hash('none')}`, 1200], [`new:${await hash('none')}`, 30]] as const) await set(p, n);
+		const before = await usage();
+		const deny = { limit: async () => ({ success: false }) };
+		expect((await record(1, { ...asEnv, WITNESS_POST_RL: deny } as typeof env)).status).toBe(201);
+		expect(await usage()).toEqual({ ...before, 'ho-record': 1 });
+		await set('ho-record', 50);
+		expect((await record(2)).status).toBe(429);
+		// Nobody outside gets into that count by naming the session or by a header.
+		const out = await send(ho, 2, '203.0.113.23', { session: 'ho-record', headers: { 'X-HO-Record': '1' } });
+		expect([out.status, out.body.limit]).toEqual([503, 'all_free']);
+		expect(await usage()).toEqual({ ...before, 'ho-record': 50 });
+	});
+
+	it('an Evidence key is counted by its own quota alone, with every free limit reached', async () => {
+		const raw = `ho_live_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+		const keyHash = hex(await sha(raw));
+		await env.ORACLE_API_KEYS.put(keyHash, JSON.stringify({ plan: 'evidence_starter', status: 'active' }));
+		const id = await makeIdentity();
+		for (const [p, n] of [['anon', 5000], ['new-keys', 2500], [`key:${id.kid}`, 600], [`addr:${await hash('203.0.113.24')}`, 1200], [`new:${await hash('203.0.113.24')}`, 30]] as const) await set(p, n);
+		const before = await usage();
+		expect((await send(id, 1, '203.0.113.24', { headers: { Authorization: `Bearer ${raw}` } })).status).toBe(201);
+		expect(await usage()).toEqual({ ...before, [keyHash.slice(0, 32)]: 1 });
+	});
+
+	it('under Witness-Spec: 0.6 each refusal is the 402 challenge', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const paid = { headers: { 'Witness-Spec': '0.6' }, env: { ...testEnv, ORACLE_PAYMENT_ADDRESS: `0x${'1'.repeat(40)}` } };
+		await set(`new:${await hash('203.0.113.25')}`, 30);
+		const r = await send(await makeIdentity(), 1, '203.0.113.25', paid);
+		expect([r.status, r.body.error, r.body.message.includes('30 new log keys')]).toEqual([402, 'payment_required', true]);
+	});
+});
+
+describe('witness limits: counting', () => {
+	it('a refusal uses up nothing, whichever limit it met, in this isolate or a new one', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const ip = '203.0.113.30';
+		const cases: [string, string, number, () => Promise<Identity>][] = [
+			['log_key', 'KEY', 600, knownIdentity], ['address', `addr:${await hash(ip)}`, 1200, knownIdentity], ['address', `addr:${await hash(ip)}`, 1200, makeIdentity],
+			['new_keys_per_address', `new:${await hash(ip)}`, 30, makeIdentity], ['new_keys', 'new-keys', 2500, makeIdentity], ['all_free', 'anon', 5000, makeIdentity],
+		];
+		for (const [limit, pool, n, make] of cases) {
+			await db().prepare('DELETE FROM witness_usage').run();
+			const id = await make();
+			await set(pool === 'KEY' ? `key:${id.kid}` : pool, n);
+			const before = await usage();
+			for (const forget of [true, false, true]) {
+				if (forget) clearWitnessSchemaCache();
+				isRefusal(await send(id, 1, ip), limit, limit === 'all_free' ? 503 : 429);
+			}
+			expect(await usage(), limit).toEqual(before);
+		}
+		expect(await stored()).toBe(0);
+	});
+
+	it('a flood of fresh keys against a full limit costs a few rows read each and no write', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		let [read, written] = [0, 0];
+		const wrap = (st: D1PreparedStatement): unknown => {
+			const all = async () => { const r = await st.all(); read += r.meta.rows_read; written += r.meta.rows_written; return r; };
+			return { bind: (...a: unknown[]) => wrap(st.bind(...a)), all, run: all, first: async () => (await all()).results[0] ?? null };
+		};
+		const metered = { env: { ...testEnv, WITNESS_DB: { prepare: (q: string) => wrap(db().prepare(q)) } } };
+		for (const pool of [`new:${await hash('203.0.113.34')}`, 'new-keys']) {
+			await db().prepare('DELETE FROM witness_usage').run();
+			clearWitnessSchemaCache();
+			await set(pool, 2500);
+			expect((await send(await makeIdentity(), 1, '203.0.113.34', metered)).status).toBe(429);
+			[read, written] = [0, 0];
+			for (let i = 0; i < 5; i++) expect((await send(await makeIdentity(), 1, '203.0.113.34', metered)).status).toBe(429);
+			expect(read).toBeLessThanOrEqual(5 * 4);
+			expect(written).toBe(0);
+			// A key the witness knows is not held up by it.
+			expect((await send(await knownIdentity(), 1, '203.0.113.34', metered)).status).toBe(201);
+		}
+	});
+
+	it('requests at the same moment cannot pass a limit together', async () => {
+		const ip = '203.0.113.31';
+		const known = await Promise.all(Array.from({ length: 20 }, knownIdentity));
+		await set(`addr:${await hash(ip)}`, 1193);
+		let got = await Promise.all(known.map((id) => send(id, 1, ip)));
+		expect(got.filter((r) => r.status === 201)).toHaveLength(7);
+		expect(got.filter((r) => r.body.limit === 'address')).toHaveLength(13);
+		const fresh = await Promise.all(Array.from({ length: 12 }, makeIdentity));
+		await set(`new:${await hash('203.0.113.32')}`, 26);
+		got = await Promise.all(fresh.map((id) => send(id, 1, '203.0.113.32')));
+		expect(got.filter((r) => r.status === 201)).toHaveLength(4);
+		const u = await usage();
+		expect([u[`addr:${await hash(ip)}`], u[`new:${await hash('203.0.113.32')}`], u['new-keys'], u.anon]).toEqual([1200, 30, 4, 11]);
+		expect(await stored()).toBe(11);
+	});
+
+	it('the same new checkpoint several times at once is stored once and counted once', async () => {
+		const id = await makeIdentity();
+		const got = await Promise.all(Array.from({ length: 6 }, () => send(id, 1, '203.0.113.33')));
+		expect(got.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 200, 201]);
+		const h = await hash('203.0.113.33');
+		expect(await usage()).toEqual({ [`addr:${h}`]: 1, [`key:${id.kid}`]: 1, [`first:${id.kid}`]: 1, [`new:${h}`]: 1, 'new-keys': 1, anon: 1 });
+	});
+
+	// The arithmetic beside WITNESS_DAILY_CAP rests on the rows written.
+	it('costs a few rows, with 50,000 stored and however many the key has', async () => {
+		const old = await knownIdentity();
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 50000)
+			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
+			SELECT CASE WHEN n % 2 THEN ?1 ELSE 'other' END, 's', n, 'h', '{}', 'sha256:' || n, 'x', '2026-12-02', 'false', '{}', 'x' FROM c`).bind(old.kid).run();
+		const { countFree, countOne } = witnessSql();
+		const run = async (kid: string, address: string) => { const { meta, results } = await db().prepare(countFree).bind(today(), kid, address).all(); return { read: meta.rows_read, written: meta.rows_written, pools: results.length }; };
+		await run('warm-up', 'a'); // the day's shared rows exist
+		const cost = { known_first: await run(old.kid, 'a'), known: await run(old.kid, 'a'), new_first: await run('k', 'a'), new_later: await run('k', 'a'), new_first_of_address: await run('k2', 'b') };
+		await set('anon', 5000);
+		const refused = await run('k3', 'a');
+		await db().prepare(countOne).bind(today(), 'acct', 10).run();
+		const one = (await db().prepare(countOne).bind(today(), 'acct', 10).run()).meta;
+		console.log(`WITNESS_COUNT_COST ${JSON.stringify({ ...cost, refused, account: { read: one.rows_read, written: one.rows_written } })}`);
+		expect([cost.known_first.written, cost.known.written, cost.new_first.written, cost.new_later.written, cost.new_first_of_address.written]).toEqual([4, 3, 8, 4, 10]);
+		expect(refused).toMatchObject({ written: 0, pools: 0 });
+		expect(one.rows_written).toBe(1);
+		for (const c of [...Object.values(cost), refused]) expect(c.read).toBeLessThanOrEqual(40);
+		expect(one.rows_read).toBeLessThanOrEqual(4);
+	});
+});
+
+describe('witness limits: what is served about them', () => {
+	it('the spec, OpenAPI, the prices and the plan texts name every limit and its code', async () => {
+		const get = async (path: string, init?: RequestInit) => { const ctx = createExecutionContext(); const r = await worker.fetch(new Request(`http://example.com${path}`, init), asEnv, ctx); await waitOnExecutionContext(ctx); return r.text(); };
+		const doc = JSON.parse(await get('/v1/witness/spec'));
+		const api = JSON.parse(await get('/openapi.json'));
+		const codes = ['log_key', 'address', 'new_keys_per_address', 'new_keys', 'all_free'];
+		expect(Object.keys(doc.submit.limits)).toEqual(codes);
+		expect(api.paths[PATH].post.responses['429'].content['application/json'].schema.properties.limit.enum).toEqual(codes);
+		for (const n of ['600', '1,200', '30 ', '2,500', '5,000']) {
+			expect(doc.submit.daily_cap, n).toContain(n);
+			expect(await get('/llms.txt'), n).toContain(n);
+		}
+		expect(doc.submit.client_address).toContain('keyed hash that changes every UTC day');
+		expect(JSON.parse(await get('/v5/pricing')).tiers.find((t: { id: string }) => t.id === 'witness_free')).toMatchObject({ per_address_per_day: 1200, new_log_keys_per_address_per_day: 30, safety_limit_for_new_log_keys_per_day: 2500 });
+	});
+});

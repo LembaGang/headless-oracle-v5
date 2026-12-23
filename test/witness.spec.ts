@@ -6,7 +6,7 @@ import worker, {
 	witnessSql, ensureWitnessSchema, clearApiKeyCache,
 } from '../src';
 
-const { usageUpsert: WITNESS_USAGE_UPSERT_SQL, page: WITNESS_PAGE_SQL } = witnessSql();
+const { countOne: WITNESS_COUNT_ONE_SQL, page: WITNESS_PAGE_SQL } = witnessSql();
 
 // Chirindo witness, wire spec v0.4 (CC_HANDOFF_2026-10-03_hov5-witness-endpoint_rev3,
 // amended by CC_HANDOFF_2026-10-03_hov5-witness-amendment_rev1).
@@ -555,7 +555,10 @@ describe('witness: D1 rows_read stays bounded at 50,000 rows', () => {
 	// gone. The counter is a primary-key upsert: its cost does not grow with n.
 	// n = 1 is the insert path (a new day or pool) and n >= 2 the update path, so
 	// the cost is compared between n = 2 and n = 10,000 and reported for all three.
-	it('the usage upsert reads at most 3 rows, the same at n = 2 and n = 10,000', async () => {
+	// CHANGED (0.7, address limits): the statement counts only below a cap and no longer
+	// returns n, so n is read back; it reads the row once more for the comparison.
+	it('the usage count reads at most 4 rows, the same at n = 2 and n = 10,000', async () => {
+		const count = (d: string) => env.WITNESS_DB!.prepare(WITNESS_COUNT_ONE_SQL).bind(d, 'anon', 1_000_000).all();
 		const day = new Date().toISOString().slice(0, 10);
 		// 50,000 stored rows change nothing: the upsert never reads the checkpoint table.
 		await seedRows(
@@ -564,23 +567,23 @@ describe('witness: D1 rows_read stays bounded at 50,000 rows', () => {
 			 SELECT 'seed', 'seed', i, 'h', '{}', 'sha256:x', 'x', ?, 'false', '{}', '' FROM n`,
 			`${day}T00:00:00.000Z`,
 		);
-		const first = await env.WITNESS_DB!.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, 'anon').all<{ n: number }>();
-		expect(first.results[0].n).toBe(1);
-		const second = await env.WITNESS_DB!.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, 'anon').all<{ n: number }>();
-		expect(second.results[0].n).toBe(2);
+		const first = await count(day);
+		expect(await usage('anon')).toBe(1);
+		const second = await count(day);
+		expect(await usage('anon')).toBe(2);
 		await setUsage('anon', 9999, day);
-		const big = await env.WITNESS_DB!.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, 'anon').all<{ n: number }>();
-		expect(big.results[0].n).toBe(10_000);
+		const big = await count(day);
+		expect(await usage('anon')).toBe(10_000);
 		console.log(`WITNESS_USAGE_UPSERT_COST n=1 rows_read=${first.meta.rows_read} rows_written=${first.meta.rows_written}; n=2 rows_read=${second.meta.rows_read} rows_written=${second.meta.rows_written}; n=10000 rows_read=${big.meta.rows_read} rows_written=${big.meta.rows_written}`);
-		for (const m of [first.meta, second.meta, big.meta]) expect(m.rows_read).toBeLessThanOrEqual(3);
+		for (const m of [first.meta, second.meta, big.meta]) expect(m.rows_read).toBeLessThanOrEqual(4);
 		expect(big.meta.rows_read).toBe(second.meta.rows_read);
 		expect(big.meta.rows_written).toBe(second.meta.rows_written);
 		// Control: counting the day's rows reads every one of them.
 		const old = await env.WITNESS_DB!.prepare('SELECT count(*) AS c FROM witness_checkpoints WHERE received_at >= ?').bind(`${day}T00:00:00.000Z`).all<{ c: number }>();
 		expect(old.meta.rows_read).toBeGreaterThanOrEqual(50_000);
 		// Another day is a separate counter.
-		const other = await env.WITNESS_DB!.prepare(WITNESS_USAGE_UPSERT_SQL).bind('2999-01-01', 'anon').all<{ n: number }>();
-		expect(other.results[0].n).toBe(1);
+		const other = await count('2999-01-01');
+		expect(other.results).toHaveLength(1);
 	});
 
 	it('a deep after reads no more than the rows returned plus 2', async () => {
@@ -866,7 +869,8 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 		expect(anon.status).toBe(503);
 		expect(await anon.json()).toMatchObject({ error: 'witness_unavailable' });
 		expect((await post((await newBody()).body, k.auth)).status).toBe(201);
-		expect(await usage('anon')).toBe(5001);
+		// CHANGED (0.7, address limits): a refusal is not counted, so it stays at 5,000 (was 5,001).
+		expect(await usage('anon')).toBe(5000);
 	});
 
 	it('the account quota reached: 429 quota_exceeded with Retry-After to 00:00 UTC; nothing stored; the next refusal does not touch D1', async () => {
@@ -883,11 +887,12 @@ describe('witness: accounts (Authorization: Bearer <Evidence plan key>)', () => 
 		const toMidnight = (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000;
 		expect(Math.abs(retryAfter - toMidnight)).toBeLessThanOrEqual(5);
 		expect(await rowCount()).toBe(before);
-		expect(await usage(k.accountId)).toBe(1001);
+		// CHANGED (0.7, address limits): a refusal is not counted (was 1,001).
+		expect(await usage(k.accountId)).toBe(1000);
 		// The isolate remembers this pool is over: refused again, counter untouched.
 		const again = await post((await newBody()).body, k.auth);
 		expect(again.status).toBe(429);
-		expect(await usage(k.accountId)).toBe(1001);
+		expect(await usage(k.accountId)).toBe(1000);
 		// One below the quota for the other plan still stores (control).
 		const e = await putKey('4', { plan: 'evidence', status: 'active' });
 		await setUsage(e.accountId, 2999);
@@ -1252,20 +1257,21 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 		const busy = await makeIdentity();
 		await setUsage(`key:${busy.kid}`, 600);
 		expect((await send(busy, 1, {}, m.env)).status).toBe(429);
-		expect(m.seen.written).toBe(1);
+		// CHANGED (0.7, address limits): no refusal writes anything, the first included (was 1).
+		expect(m.seen.written).toBe(0);
 		expect((await send(busy, 2, {}, m.env)).status).toBe(429);
-		expect(m.seen.written).toBe(1);
+		expect(m.seen.written).toBe(0);
 
 		await setUsage('anon', 5000);
 		expect((await send(await makeIdentity(), 1, {}, m.env)).status).toBe(503);
-		const after = m.seen.written;
-		expect(after).toBeGreaterThan(1);
 		expect((await send(await makeIdentity(), 1, {}, m.env)).status).toBe(503);
-		expect(m.seen.written).toBe(after);
+		expect(m.seen.written).toBe(0);
 	});
 
 	// The arithmetic beside WITNESS_DAILY_CAP rests on this number.
-	it('a new anonymous checkpoint writes 7 rows, or 8 when it is the key\'s first of the day', async () => {
+	// CHANGED (0.7, address limits): 9 and 13 (were 7 and 8): the address's count, the count of
+	// keys first seen today, and on a new key's first its two marks.
+	it('a new anonymous checkpoint of a key first seen today writes 9 rows, or 13 when it is the key\'s first', async () => {
 		const id = await makeIdentity();
 		expect((await send(await makeIdentity(), 1)).status).toBe(201); // the day's anon row exists
 		const first = meteredEnv();
@@ -1273,7 +1279,7 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 		const next = meteredEnv();
 		expect((await send(id, 2, {}, next.env)).status).toBe(201);
 		console.log(`WITNESS_ANON_POST_COST first=${JSON.stringify(first.seen)} next=${JSON.stringify(next.seen)}`);
-		expect([first.seen.written, next.seen.written]).toEqual([8, 7]);
+		expect([first.seen.written, next.seen.written]).toEqual([13, 9]);
 	});
 
 	it('with Witness-Spec: 0.6 a key over its allowance gets the 402 challenge, not the 429, and the shared count is untouched', async () => {

@@ -5054,11 +5054,13 @@ function buildPaymentOptions(): Record<string, unknown> {
 				checkpoints_per_utc_day: WITNESS_KEY_DAILY_FREE,
 				counted_per:             'log key (kid)',
 				how:                     `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
-				when_used_up:            '429 quota_exceeded until 00:00 UTC, with Retry-After and an upgrade object',
+				when_used_up:            '429 quota_exceeded until 00:00 UTC, with Retry-After, the limit it met and an upgrade object',
+				per_address:             { checkpoints_per_utc_day: WITNESS_ADDRESS_DAILY_FREE, new_log_keys_per_utc_day: WITNESS_ADDRESS_NEW_KEYS },
 				safety_limit: {
 					checkpoints_per_utc_day: WITNESS_DAILY_CAP,
 					counted_over:            'all anonymous callers together',
-					when_reached:            '503 witness_unavailable until 00:00 UTC, with an upgrade object',
+					of_which_new_log_keys:   WITNESS_NEW_KEYS_DAILY_CAP,
+					when_reached:            '503 witness_unavailable until 00:00 UTC, with an upgrade object; 429 for the share of new log keys',
 				},
 			},
 			...witnessUpgrade(),
@@ -5896,22 +5898,35 @@ const WITNESS_KEY_HEADER          = /^Bearer ho_live_[0-9a-f]{64}$/;
 // once, then one every 3 minutes), each covering any number of entries. It stays
 // below the 1,000 a day of the smallest Evidence plan.
 const WITNESS_KEY_DAILY_FREE      = 600;
+// The same per client address, over all its log keys, and how many keys that this
+// witness had never seen one address may bring a day: a key costs nothing to make,
+// an address does. An address is an IPv4 address or an IPv6 /64 (witnessClientKey).
+const WITNESS_ADDRESS_DAILY_FREE  = 1_200;
+const WITNESS_ADDRESS_NEW_KEYS    = 30;
 // The safety limit over all anonymous callers together, so that they cannot use up
 // the rows the Workers Free plan allows (D1 Free: 100,000 written per day across
 // the account). Rows written by one new anonymous checkpoint, as D1 counts them
-// (measured in test/witness.spec.ts and test/witness_anchor.spec.ts):
+// (measured in test/witness_limits.spec.ts and test/witness_anchor.spec.ts):
 //   witness_checkpoints  5  the row and its 4 full indexes
-//   witness_usage        2  key:<kid> and anon; 1 more on a key's first of the day
+//   witness_usage        3  key:<kid>, addr:<hash> and anon; 4 for a key first seen
+//                           today; 8 on that key's first, 2 more if also the address's
 //   witness_anchor_leaves 1 written later, by its batch
-// So 5,000 write 40,000, plus at most 5,000 if every one is a new key's first,
-// plus at most 384 batches x 6 = 2,304: under 47,400, less than half the day's
-// rows. The rest is for the Evidence accounts (7 rows a checkpoint with its leaf:
-// 21,000 for one at the top quota), paid checkpoints and the halt archive.
+// So 5,000 write 45,000, plus at most 2,500 x 5 if every new key sends one, 2,500 for
+// the known keys' firsts and 7,500 for the addresses', plus at most 384 batches x 6 =
+// 2,304: under 70,000. Counting one reads 24 to 39 rows, so the day's 5,000 under
+// 200,000. The rest is for the Evidence accounts (7 rows a checkpoint
+// with its leaf: 21,000 for one at the top quota), paid checkpoints and the halt archive.
 // Storage runs out before rows do: at about 1.6 KB a checkpoint, 5,000 a day is
 // 8 MB a day, and D1 Free holds 500 MB per database, about 60 such days.
 // Raise it here after a plan upgrade; every served mention of either limit
 // derives from these two constants.
 const WITNESS_DAILY_CAP           = 5_000;
+// Of those, at most this many for log keys first seen today, so that freshly made keys
+// cannot use up the day for the logs that were there.
+const WITNESS_NEW_KEYS_DAILY_CAP  = 2_500;
+// Headless Oracle's own daily record needs one a day, and up to five after an outage.
+// It has its own count, so nobody can starve it and it takes nothing from anybody.
+const WITNESS_HO_RECORD_DAILY     = 50;
 const WITNESS_PAGE_SIZE           = 500;
 const WITNESS_RECEIPT_TYPE        = 'witness.checkpoint/1';
 // B-445 T3: the payment attestation, a second signed object (see paid_lane.attestation).
@@ -5993,16 +6008,85 @@ const WITNESS_ANCHOR_LOOKBACK_MS = 15 * 60_000;
 const WITNESS_ANCHORS_PAGE_SIZE  = 100;
 const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
 
-// One counter row per (UTC day, pool), pool being an account_id, or for an
-// anonymous POST 'key:<kid>' and then 'anon', the count over all of them. Run
-// only when a POST is about to store a new row; it returns the count
-// including this one. A primary-key upsert: it reads one row however large n
-// is. A counted request that then fails before its insert leaves the count one
-// high, which errs toward refusing.
-const WITNESS_USAGE_UPSERT_SQL =
-	`INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, 1) ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING n`;
-// Gives back what a witness log's checkpoint counted when another one was stored first.
-const WITNESS_USAGE_RETURN_SQL = `UPDATE witness_usage SET n = n - 1 WHERE day = ? AND pool = ? AND n > 0`;
+// witness_usage: one counter row per (UTC day, pool). A POST counts only when it is
+// about to store a new row, in one statement that counts in every pool it belongs to
+// or, when one of them is full, in none. D1 runs a statement by itself, so requests
+// that arrive at once cannot pass a limit together, and a refusal uses up nothing.
+// (A request that fails after counting and before its insert leaves its counts one
+// high, which errs toward refusing.)
+//
+// One pool: an account_id, or 'ho-record'.
+const WITNESS_COUNT_ONE_SQL =
+	`INSERT INTO witness_usage (day, pool, n)
+	 SELECT ?1, ?2, 1 WHERE COALESCE((SELECT n FROM witness_usage WHERE day = ?1 AND pool = ?2), 0) < ?3
+	 ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING pool`;
+// The free service. ?1 day, ?2 kid, ?3 the address's hash. Pools: key:<kid>, addr:<hash>
+// and anon (all of them together); for a key first seen today also new-keys, and with its
+// first checkpoint new:<hash> (new keys of this address) and first:<kid>, which marks it.
+// How new a key is: 2 this is its first checkpoint ever; 1 its first was today; 0 it was
+// here before. The checkpoint table is asked only until the key has a counter row today.
+const WITNESS_COUNT_FREE_SQL =
+	`WITH k(new) AS MATERIALIZED (SELECT CASE
+		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'first:' || ?2) THEN 1
+		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'key:' || ?2) THEN 0
+		WHEN EXISTS (SELECT 1 FROM witness_checkpoints WHERE kid = ?2 AND +received_at < ?1) THEN 0
+		ELSE 2 END),
+	want(pool, cap, need) AS (VALUES
+		('key:' || ?2,   ${WITNESS_KEY_DAILY_FREE},     0),
+		('addr:' || ?3,  ${WITNESS_ADDRESS_DAILY_FREE}, 0),
+		('anon',         ${WITNESS_DAILY_CAP},          0),
+		('new-keys',     ${WITNESS_NEW_KEYS_DAILY_CAP}, 1),
+		('new:' || ?3,   ${WITNESS_ADDRESS_NEW_KEYS},   2),
+		('first:' || ?2, 1,                             2)),
+	due(pool, cap) AS MATERIALIZED (SELECT pool, cap FROM want WHERE need <= (SELECT new FROM k))
+	 INSERT INTO witness_usage (day, pool, n) SELECT ?1, pool, 1 FROM due
+	 WHERE NOT EXISTS (SELECT 1 FROM due AS d JOIN witness_usage AS u ON u.day = ?1 AND u.pool = d.pool WHERE u.n >= d.cap)
+	 ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING pool`;
+// Gives back what a request counted for a row that somebody else stored first. The key was
+// used all the same, so its marks as new stay.
+const WITNESS_COUNT_RETURN_SQL =
+	`UPDATE witness_usage SET n = n - 1 WHERE day = ? AND pool IN (SELECT value FROM json_each(?)) AND pool NOT LIKE 'first:%' AND pool NOT LIKE 'new:%'`;
+
+// For the served texts: the limits beside the one per log key.
+const WITNESS_ADDRESS_LIMITS_TEXT = `${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} per network address over all its log keys, of which at most ${WITNESS_ADDRESS_NEW_KEYS} keys that are new to this witness`;
+
+// What a full limit is called in a refusal's member limit.
+const WITNESS_LIMITS = {
+	log_key:              `This log key's free allowance of ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day is used.`,
+	address:              `This network address's free allowance of ${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} new checkpoints per UTC day, over all its log keys, is used.`,
+	new_keys_per_address: `This network address has started ${WITNESS_ADDRESS_NEW_KEYS} new log keys this UTC day, the most one address may for free. Log keys that this witness knows still work.`,
+	new_keys:             `The ${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)} free checkpoints per UTC day for log keys first seen that day are used. Log keys that this witness knew before still work.`,
+	all_free:             `The safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together is reached.`,
+} as const;
+type WitnessLimit = keyof typeof WITNESS_LIMITS;
+
+// The address as the counters keep it: a keyed hash that changes every UTC day, so that a
+// copy of the database holds no address and does not show the same one on two days. The
+// signing key is the HMAC key because every deployment has it; an HMAC gives away nothing
+// about its key.
+export async function witnessAddressHash(env: Env, day: string, clientKey: string): Promise<string> {
+	const enc = new TextEncoder();
+	const key = await crypto.subtle.importKey('raw', enc.encode(env.ED25519_PRIVATE_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	return toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`witness-address/1|${day}|${clientKey}`)))).slice(0, 32);
+}
+
+// Which limit a free checkpoint met, read after it was refused. Null when there is room
+// again by now.
+async function witnessFullLimit(db: D1Database, day: string, kid: string, address: string): Promise<WitnessLimit | null> {
+	const caps: [string, number, WitnessLimit][] = [
+		[`key:${kid}`, WITNESS_KEY_DAILY_FREE, 'log_key'],
+		[`addr:${address}`, WITNESS_ADDRESS_DAILY_FREE, 'address'],
+		['anon', WITNESS_DAILY_CAP, 'all_free'],
+		[`new:${address}`, WITNESS_ADDRESS_NEW_KEYS, 'new_keys_per_address'],
+		['new-keys', WITNESS_NEW_KEYS_DAILY_CAP, 'new_keys'],
+	];
+	const { results } = await db.prepare(`SELECT pool, n FROM witness_usage WHERE day = ? AND pool IN (${caps.map(() => '?').join(', ')}, ?)`)
+		.bind(day, ...caps.map((c) => c[0]), `first:${kid}`).all<{ pool: string; n: number }>();
+	const n = new Map(results.map((r) => [r.pool, r.n]));
+	// A key first seen today that has its place is past the limit on new ones.
+	if (n.has(`first:${kid}`)) n.delete(`new:${address}`);
+	return caps.find(([pool, cap]) => (n.get(pool) ?? 0) >= cap)?.[2] ?? null;
+}
 
 // One page of a session. The row-value comparison lets the
 // (kid, session_id, count, last_entry_hash) index bound the scan, so a deep
@@ -6031,8 +6115,8 @@ const WITNESS_LOG_INSERT_SQL =
 
 // The queries above, for tests that measure their rows_read. A function,
 // not exported constants: the Workers runtime rejects non-function exports.
-export function witnessSql(): { usageUpsert: string; page: string; latest: string; logInsert: string } {
-	return { usageUpsert: WITNESS_USAGE_UPSERT_SQL, page: WITNESS_PAGE_SQL, latest: WITNESS_LATEST_SQL, logInsert: WITNESS_LOG_INSERT_SQL };
+export function witnessSql(): { countOne: string; countFree: string; page: string; latest: string; logInsert: string } {
+	return { countOne: WITNESS_COUNT_ONE_SQL, countFree: WITNESS_COUNT_FREE_SQL, page: WITNESS_PAGE_SQL, latest: WITNESS_LATEST_SQL, logInsert: WITNESS_LOG_INSERT_SQL };
 }
 
 // The receipt's signed fields, in the order /v1/witness/spec lists them.
@@ -6045,9 +6129,9 @@ const WITNESS_LOG_RECEIPT_FIELDS = ['extends_count'];
 
 let _witnessSchemaEnsuredPromise: Promise<void> | null = null;
 
-// `day|pool` pairs already over their limit in this isolate, refused without
-// touching D1. Cleared when the UTC day changes.
-let _witnessOverLimit = new Set<string>();
+// Pools found full by this isolate, refused without touching D1. Cleared when the UTC
+// day changes.
+let _witnessOverLimit = new Map<string, WitnessLimit | null>();
 let _witnessOverLimitDay = '';
 
 // Tests call this in beforeEach: the pool does not apply migrations, and a
@@ -6055,7 +6139,7 @@ let _witnessOverLimitDay = '';
 export function clearWitnessSchemaCache(): void {
 	_witnessSchemaEnsuredPromise = null;
 	_witnessAnchorSchemaPromise = null;
-	_witnessOverLimit = new Set<string>();
+	_witnessOverLimit = new Map();
 	_witnessOverLimitDay = '';
 }
 
@@ -6295,7 +6379,7 @@ const WITNESS_SPEC_DOC = {
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
-		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries one signed field more, extends_count. The receipts of every other session, and every other existing request and response, are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries one signed field more, extends_count. The receipts of every other session, and every other existing request and response, are unchanged.',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6344,8 +6428,8 @@ const WITNESS_SPEC_DOC = {
 			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the log key\'s free allowance is used up, the safety limit is reached (see daily_cap), or the payment sent was not accepted.',
 			'403': '{ "error": "witness_plan_required" }: the key is not an Evidence plan key.',
 			'409': 'Only for a witness log: the checkpoint does not extend the latest one signed for it, or no proof of that was sent (see witness_logs).',
-			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After set to the seconds until 00:00 UTC: with no Authorization header, the log key (kid) has used its free allowance (see daily_cap); with one, the account has used its quota (see accounts).',
-			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the safety limit over all anonymous callers is reached (see daily_cap). When that limit is the reason, the body also carries upgrade (see upgrade). No receipt is ever returned for a checkpoint that was not stored.',
+			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC: with no Authorization header, a free limit is used up and the member limit names it (see daily_cap); with one, the account has used its quota (see accounts).',
+			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the safety limit over all anonymous callers is reached (see daily_cap). When that limit is the reason, the body also carries upgrade (see upgrade), limit "all_free" and retry_after_seconds, and Retry-After is set. No receipt is ever returned for a checkpoint that was not stored.',
 		},
 		paid_lane: {
 			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the paid lane does not apply and the POST is never asked to pay for a checkpoint; over a limit it gets the 429 or 503 listed in responses.',
@@ -6389,15 +6473,17 @@ const WITNESS_SPEC_DOC = {
 		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag. In a witness log a second hash at a count is refused instead (see witness_logs).',
 		append_only: 'Rows are never deleted, and no checkpoint or receipt field is ever updated. The one exception is a paid row\'s unsigned payment record, written once more when its settlement finishes (from "pending" to "settled" or "failed").',
 		rate_limit: `Best effort (counted per Cloudflare location, so it can over-admit): about 60 requests per minute per client address, applied separately to POST and to GET of checkpoints, taken from CF-Connecting-IP only (not X-Original-IP): an IPv4 address as is, an IPv6 address by its /64 prefix. A request without CF-Connecting-IP is counted under the single key "none". Requests with an Authorization header are limited instead at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address (counted before the body is read) and about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per account (after the key is checked), and carry X-RateLimit-Limit: ${WITNESS_ACCT_RATE_LIMIT_PER_MIN}. Fails open on a limiter error.`,
-		daily_cap: `Free use is counted per log key: with no Authorization header, each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. After that, an anonymous POST under that kid that would store a new row returns 429 quota_exceeded until 00:00 UTC, with Retry-After and upgrade, and is not counted towards the safety limit. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). Once it is reached, an anonymous POST that would store a new row returns 503 witness_unavailable until 00:00 UTC, with upgrade, even if its kid has allowance left. Under the paid lane both answers are the 402 challenge instead (see paid_lane). Both limits are best effort: concurrent requests can exceed them slightly. Both count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota instead (see accounts), and a paid checkpoint counts against neither.`,
+		daily_cap: `Free use, with no Authorization header, has five limits. Per log key: each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Per client address: ${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} over all its log keys, and ${WITNESS_ADDRESS_NEW_KEYS} log keys that this witness had never stored a checkpoint for. For all log keys first seen that day together: ${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)}, so that new keys cannot use up the day for the logs that were there. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). An anonymous POST over the first four that would store a new row returns 429 quota_exceeded until 00:00 UTC, over the last 503 witness_unavailable; both carry Retry-After, retry_after_seconds, upgrade, and limit, the code of the limit it met (see limits). Under the paid lane it gets the 402 challenge instead (see paid_lane). A checkpoint is counted in all its limits at once or in none, so requests that arrive together cannot pass a limit and a refusal uses up nothing. All of them count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota alone (see accounts), and a paid checkpoint counts against none.`,
+		limits: WITNESS_LIMITS,
+		client_address: 'CF-Connecting-IP as in rate_limit: an IPv4 address, or the /64 of an IPv6 address; requests without one share one address. People behind one office or cloud exit share its limits, and so do all Cloudflare Workers of other sites, which arrive from one address; an Evidence plan key is not counted by address. The counters hold the address only as a keyed hash that changes every UTC day.',
 		accounts: {
-			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and counts against the free allowance of its log key and the safety limit (see daily_cap).',
+			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and counts against the free limits (see daily_cap).',
 			quotas: {
 				evidence_starter: `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day.`,
 				evidence:         `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day.`,
 			},
-			quota_rule: 'Only a POST that stores a new row counts; a repeat POST of an already-stored checkpoint is free. Best effort: concurrent requests can exceed a quota slightly. Over the quota a POST that would store a new row returns 429 quota_exceeded, with Retry-After set to the seconds until 00:00 UTC.',
-			anonymous_cap: 'Account rows do not count against a log key\'s free allowance or the safety limit over anonymous callers, and neither of those being reached blocks an account.',
+			quota_rule: 'Only a POST that stores a new row counts; a repeat POST of an already-stored checkpoint is free. Over the quota a POST that would store a new row returns 429 quota_exceeded, with Retry-After set to the seconds until 00:00 UTC.',
+			anonymous_cap: 'Account rows do not count against any free limit, by log key, by address or over all anonymous callers, and none of those being reached blocks an account.',
 			errors: {
 				'401': 'invalid_key: the header is not Bearer ho_live_ followed by 64 lowercase hex characters, or names no key. Never answered as an anonymous POST instead.',
 				'402': 'payment_required: the key is not active.',
@@ -7572,7 +7658,9 @@ export async function runDispatcher(env: Env, opts: { now?: Date; fetch?: HoFetc
 // POST/GET /v1/witness/checkpoints, GET /v1/witness/spec and the receipt batches
 // (GET /v1/witness/anchor and /v1/witness/anchors*). Returns null for
 // any other path so the caller's 404 handling applies.
-async function handleWitness(request: Request, env: Env, url: URL, now: Date, json: WitnessJson): Promise<Response | null> {
+// hoRecord: Headless Oracle's own daily record, handed over in process and never by a
+// header. It is counted by itself and is under no address's limits.
+async function handleWitness(request: Request, env: Env, url: URL, now: Date, json: WitnessJson, hoRecord = false): Promise<Response | null> {
 	// The binding exposes no remaining count or reset time, so witness responses
 	// carry only the limit; json()'s daily-quota defaults would misdescribe it.
 	// A POST with an Authorization header is under the account limiter, so its
@@ -7693,7 +7781,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	// address here, which bounds key probing and the lookups it causes.
 	const authHeader = request.headers.get('Authorization');
 	if (authHeader !== null) rlLimit = WITNESS_ACCT_RATE_LIMIT_PER_MIN;
-	const limited = authHeader === null
+	const limited = hoRecord ? null : authHeader === null
 		? await rateLimited(env.WITNESS_POST_RL, 'WITNESS_POST_RL', clientKey)
 		: await rateLimited(env.WITNESS_ACCT_RL, 'WITNESS_ACCT_RL', `ip:${clientKey}`);
 	if (limited) return limited;
@@ -7870,56 +7958,48 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const day = receivedAt.slice(0, 10);
 		const nextMidnight = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
 		const retryAfter = Math.min(86_400, Math.max(1, Math.ceil((nextMidnight - t.getTime()) / 1000)));
-		const quotaExceeded = (message: string): Response => reply(
-			{ error: 'quota_exceeded', message, retry_after_seconds: retryAfter, upgrade: witnessUpgrade() },
-			429,
-			{ 'Retry-After': String(retryAfter) },
-		);
-		const payInstead = `Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`;
-		// The counters this row goes through, in order. An anonymous one counts
-		// against its log key first, so a key over its allowance adds nothing to the
-		// count all anonymous callers share.
-		const counters: { pool: string; limit: number; refuse: () => Response }[] = account
-			? [{
-				pool:   account.id,
-				limit:  EVIDENCE_PLAN_QUOTA[account.plan],
-				refuse: () => quotaExceeded(`This key's quota of ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA[account.plan])} new checkpoints per UTC day is used. It resets at 00:00 UTC.`),
-			}]
-			: [{
-				pool:   `key:${kid}`,
-				limit:  WITNESS_KEY_DAILY_FREE,
-				refuse: () => {
-					const used = `This log key's free allowance of ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day is used.`;
-					return paidLane ? paymentChallenge(`${used} ${payInstead}`) : quotaExceeded(`${used} It resets at 00:00 UTC.`);
-				},
-			}, {
-				pool:   'anon',
-				limit:  WITNESS_DAILY_CAP,
-				refuse: () => {
-					console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
-					if (paidLane) {
-						return paymentChallenge(`The safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together is reached. ${payInstead}`);
-					}
-					// Status unchanged (spec: 503 witness_unavailable); the body adds the
-					// way out, so an agent does not have to wait for 00:00 UTC.
-					return wj({ error: 'witness_unavailable', upgrade: witnessUpgrade() }, 503);
-				},
-			}];
+		const until = { retry_after_seconds: retryAfter, upgrade: witnessUpgrade() };
+		const quotaExceeded = (message: string, limit?: WitnessLimit): Response =>
+			reply({ error: 'quota_exceeded', message, ...(limit ? { limit } : {}), ...until }, 429, { 'Retry-After': String(retryAfter) });
+		const refuseFree = (limit: WitnessLimit): Response => {
+			if (limit === 'all_free') console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
+			if (paidLane) {
+				return paymentChallenge(`${WITNESS_LIMITS[limit]} Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`);
+			}
+			// Status and error unchanged since 0.5 for this limit (spec: 503 witness_unavailable).
+			if (limit === 'all_free') return wj({ error: 'witness_unavailable', limit, ...until }, 503, { 'Retry-After': String(retryAfter) });
+			return quotaExceeded(`${WITNESS_LIMITS[limit]} It resets at 00:00 UTC.`, limit);
+		};
+		let counted: string[] = [];
 		if (payment === null) {
 			if (_witnessOverLimitDay !== day) {
-				_witnessOverLimit = new Set<string>();
+				_witnessOverLimit = new Map();
 				_witnessOverLimitDay = day;
 			}
-			// Every remembered limit is looked at before any counter is written, so
-			// once the safety limit is reached a new key costs no write either.
-			for (const c of counters) {
-				if (_witnessOverLimit.has(`${day}|${c.pool}`)) return c.refuse();
-			}
-			for (const c of counters) {
-				const used = await db.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, c.pool).first<{ n: number }>();
-				if ((used?.n ?? 0) > c.limit) {
-					_witnessOverLimit.add(`${day}|${c.pool}`);
-					return c.refuse();
+			if (account || hoRecord) {
+				const pool = account ? account.id : 'ho-record';
+				const cap = account ? EVIDENCE_PLAN_QUOTA[account.plan] : WITNESS_HO_RECORD_DAILY;
+				const got = _witnessOverLimit.has(pool) ? [] : (await db.prepare(WITNESS_COUNT_ONE_SQL).bind(day, pool, cap).all<{ pool: string }>()).results;
+				if (got.length === 0) {
+					_witnessOverLimit.set(pool, null);
+					return quotaExceeded(`This key's quota of ${formatCallsGrouped(cap)} new checkpoints per UTC day is used. It resets at 00:00 UTC.`);
+				}
+				counted = got.map((r) => r.pool);
+			} else {
+				const address = await witnessAddressHash(env, day, clientKey);
+				// The three limits that hold whatever the key's age, if this isolate has met them.
+				const known = _witnessOverLimit.get(`key:${kid}`) ?? _witnessOverLimit.get(`addr:${address}`) ?? _witnessOverLimit.get('anon');
+				if (known) return refuseFree(known);
+				// The two for new keys are looked at here only for a key that no row is stored
+				// for, so that a flood of fresh keys costs a row or two each, not a count.
+				const full = _witnessOverLimit.get(`new:${address}`) ?? _witnessOverLimit.get('new-keys');
+				if (full && !await db.prepare(`SELECT 1 AS one FROM witness_checkpoints WHERE kid = ? LIMIT 1`).bind(kid).first()) return refuseFree(full);
+				counted = (await db.prepare(WITNESS_COUNT_FREE_SQL).bind(day, kid, address).all<{ pool: string }>()).results.map((r) => r.pool);
+				if (counted.length === 0) {
+					const limit = await witnessFullLimit(db, day, kid, address);
+					if (limit === null) return unavailable();
+					_witnessOverLimit.set({ log_key: `key:${kid}`, address: `addr:${address}`, all_free: 'anon', new_keys_per_address: `new:${address}`, new_keys: 'new-keys' }[limit], limit);
+					return refuseFree(limit);
 				}
 			}
 		}
@@ -7964,10 +8044,8 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			const winner = await storedRow();
 			if (unstoredPayment) await recordUnstoredPayment(env, identity, unstoredPayment, 'lost_race');
 			unstoredPayment = null;
-			if (isLog && payment === null) {
-				// Nothing was stored for this request, so it uses up no allowance.
-				for (const c of counters) await db.prepare(WITNESS_USAGE_RETURN_SQL).bind(day, c.pool).run();
-			}
+			// Nothing was stored for this request, so it uses up no allowance.
+			if (counted.length > 0) await db.prepare(WITNESS_COUNT_RETURN_SQL).bind(day, JSON.stringify(counted)).run();
 			if (winner) return reply(withPayment(winner.receipt, winner.payment), 200);
 			if (isLog) {
 				// Another checkpoint of this log was stored in between, and the proof was
@@ -8379,8 +8457,8 @@ async function hoWitnessKey(env: Env): Promise<{ sk: Uint8Array; x: string; kid:
 	return { sk, x, kid: await ed25519JwkThumbprint(x) };
 }
 
-// Hands a checkpoint to handleWitness as an in-process Request: the same
-// checks, the same anonymous limits, the same insert as an outside POST.
+// Hands a checkpoint to handleWitness as an in-process Request: the same checks and the
+// same insert as an outside POST, counted by itself (WITNESS_HO_RECORD_DAILY).
 export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, publicKeyJwk: unknown, now: Date): Promise<{ status: number; body: Record<string, unknown> }> {
 	const request = new Request(HO_RECORD_WITNESS_SUBMIT, {
 		method:  'POST',
@@ -8388,7 +8466,7 @@ export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, pu
 		body:    JSON.stringify({ checkpoint, public_key_jwk: publicKeyJwk }),
 	});
 	const plain: WitnessJson = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json', ...h } });
-	const res = await handleWitness(request, env, new URL(request.url), now, plain);
+	const res = await handleWitness(request, env, new URL(request.url), now, plain, true);
 	if (!res) throw new Error('witness route did not answer');
 	return { status: res.status, body: await res.json() as Record<string, unknown> };
 }
@@ -10183,7 +10261,7 @@ const CHIRINDO_LEAD = `Chirindo by Headless Oracle: evidence for AI agents. ${CH
 
 const CHIRINDO_INTRO_UNTIL = longDate(REFEREE_INTRODUCTORY_UNTIL);
 
-const CHIRINDO_PLANS_MD = `- Free, with no account: each log key (kid) can store up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Over that, a new checkpoint under that key gets 429 quota_exceeded until the next UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day covers all anonymous callers together; once it is reached, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
+const CHIRINDO_PLANS_MD = `- Free, with no account: each log key (kid) can store up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Two more daily limits: ${WITNESS_ADDRESS_LIMITS_TEXT}. Over any of these, a new checkpoint gets 429 quota_exceeded until the next UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day covers all anonymous callers together, at most ${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)} of them for log keys first seen that day; once it is reached, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
 - Evidence Starter: ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day. Plan id custody_90d. Introductory until ${CHIRINDO_INTRO_UNTIL}.
 - Evidence: ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day. Plan id custody_1y. Introductory until ${CHIRINDO_INTRO_UNTIL}.
 - Evidence pilot for a team in its audit window: $${EVIDENCE_PILOT_USD.toLocaleString('en-US')} fixed, scope agreed by conversation. Write to ${CONTACT_EMAIL}.
@@ -13017,7 +13095,7 @@ const OPENAPI_SPEC = {
 					'Checks run in order and fail closed with 400 on the first failure: bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch, bad_signature. ' +
 					'A witness log\'s checkpoint (session_id begins with "wl1-") gets a receipt only if it extends the latest one signed for that log: every one after the first carries consistency, an RFC 6962 consistency proof from the latest count. Otherwise 409 with the latest receipt. ' +
 					'checkpoint.sig is base64url without padding (86 chars), never hex. A checkpoint\'s identity is (kid, session_id, count, last_entry_hash): a new identity returns 201, a stored one returns 200 with the stored receipt. ' +
-					`About 60 requests per minute per client address, counted per Cloudflare location. With no Authorization header, ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key (kid) per UTC day, then 429 quota_exceeded, and a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together, then 503; both best effort. ` +
+					`About 60 requests per minute per client address, counted per Cloudflare location. With no Authorization header, ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key (kid) per UTC day, and ${WITNESS_ADDRESS_LIMITS_TEXT}, then 429 quota_exceeded; a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together (${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)} for log keys first seen that day), then 503. ` +
 					`Optional Authorization: Bearer <Evidence plan key> counts against the key's own quota instead (up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} or ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day) and is limited at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address and per account. Full contract and honest limits: GET /v1/witness/spec.`,
 				security: [{}, { WitnessKey: [] }],
 				requestBody: {
@@ -13082,7 +13160,18 @@ const OPENAPI_SPEC = {
 							docs:    { type: 'string' },
 						},
 					} } } },
-					'429': { description: 'RATE_LIMITED, or quota_exceeded: a log key over its free daily allowance, or an account over its daily quota; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'429': { description: 'RATE_LIMITED, or quota_exceeded: a free daily limit, named by limit, or an account\'s daily quota is used; see Retry-After. Nothing is stored or counted.', content: { 'application/json': { schema: {
+						type: 'object',
+						required: ['error', 'message', 'retry_after_seconds'],
+						properties: {
+							error:               { type: 'string', enum: ['RATE_LIMITED', 'quota_exceeded'] },
+							message:             { type: 'string' },
+							limit:               { type: 'string', enum: Object.keys(WITNESS_LIMITS), description: 'With quota_exceeded and no Authorization header: the limit that was met.' },
+							retry_after_seconds: { type: 'integer', minimum: 1 },
+							upgrade:             { type: 'object' },
+							docs:                { type: 'string' },
+						},
+					} } } },
 					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the safety limit over all anonymous callers is reached; no receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},
@@ -21088,8 +21177,11 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							interval:            null,
 							checkpoints_per_day: WITNESS_KEY_DAILY_FREE,
 							counted_per:         'log key (kid)',
+							per_address_per_day:  WITNESS_ADDRESS_DAILY_FREE,
+							new_log_keys_per_address_per_day: WITNESS_ADDRESS_NEW_KEYS,
 							safety_limit_per_day: WITNESS_DAILY_CAP,
-							description:         `Each log key has its own ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} per UTC day covers all anonymous callers together; once it is reached, new anonymous checkpoints are refused until 00:00 UTC.`,
+							safety_limit_for_new_log_keys_per_day: WITNESS_NEW_KEYS_DAILY_CAP,
+							description:         `Each log key has its own ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Also: ${WITNESS_ADDRESS_LIMITS_TEXT}. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} per UTC day covers all anonymous callers together; once it is reached, new anonymous checkpoints are refused until 00:00 UTC.`,
 							provision:           `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
 							introductory_until:  null,
 						},
