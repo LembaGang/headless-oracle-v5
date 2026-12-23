@@ -381,6 +381,19 @@ describe('witness limits: reading', () => {
 		for (const k of [raw, raw.replace(/.$/, (c) => (c === '0' ? '1' : '0')), 'x']) isRefusal(await get(listOf('gate'), ip, { Authorization: `Bearer ${k}` }), 'address_reads');
 	});
 
+	it('latest=1 counts as the one row that it costs, and is refused like the list when the day is used up', async () => {
+		await fill('gate', 600);
+		const ip = '203.0.113.45';
+		const latest = `${listOf('gate')}&latest=1`;
+		for (let i = 0; i < 500; i++) expect((await get(latest, ip)).body.receipts).toEqual([{ count: 600 }]);
+		expect(await readBy(ip)).toBe(500);
+		await set(`read:${await hash(ip)}`, 399_999);
+		clearWitnessSchemaCache();
+		expect((await get(latest, ip)).status).toBe(200);
+		isRefusal(await get(latest, ip), 'address_reads');
+		expect((await get(latest, '203.0.113.46')).status).toBe(200);
+	});
+
 	it('one isolate remembers 5,000 addresses at most, and asks the store again for one it forgot', async () => {
 		let asked = 0;
 		const store = { prepare: () => ({ bind: () => ({ first: async () => { asked++; return { n: 7 }; } }) }) } as unknown as D1Database;

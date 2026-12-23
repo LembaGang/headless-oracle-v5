@@ -392,6 +392,62 @@ describe('witness logs: pages that can never change', () => {
 	});
 });
 
+describe('witness: latest=1, the newest receipt only', () => {
+	const COLUMNS = 'kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at';
+	const url = (kid: string, session: string, more = '&latest=1') => `${PATH}?${new URLSearchParams({ kid, session_id: session })}${more}`;
+	const get = async (path: string, e?: Record<string, unknown>) => { const r = await call(path, {}, e); return { status: r.status, cache: r.headers.get('Cache-Control'), body: await r.json() as Record<string, any> }; };
+
+	it('is the last one of the list, in the same form, and never kept: the next receipt shows at once', async () => {
+		const id = await makeIdentity();
+		for (const session of [LOG, 'gate']) {
+			expect(await get(url(id.kid, session))).toEqual({ status: 200, cache: 'no-store', body: { kid: id.kid, session_id: session, receipts: [] } });
+			let from: number | undefined;
+			for (const n of [2, 3, 7]) {
+				expect((await send(id, upTo(n), session === LOG ? from : undefined, { session })).status).toBe(201);
+				from = n;
+				const all = await get(url(id.kid, session, ''));
+				expect(await get(url(id.kid, session))).toEqual({ status: 200, cache: 'no-store', body: { ...all.body, receipts: [all.body.receipts.at(-1)] } });
+				expect(all.body.receipts.at(-1).count).toBe(String(n));
+			}
+		}
+	});
+
+	it('reads one row of 20,000, and the first page in the cache is not its answer', async () => {
+		const id = await makeIdentity();
+		for (const session of [LOG, 'gate']) {
+			await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 20000)
+				INSERT INTO witness_checkpoints (${COLUMNS}) SELECT ?1, ?2, n, 'sha256:' || printf('%064x', n), '{}', 'sha256:' || ?2 || n, 'x', '2026-12-22', 'false', json_object('count', n), 'x' FROM c`).bind(id.kid, session).run();
+			await get(url(id.kid, session, '')); // also asks for the address's count of the day, once an isolate
+			const rows: number[] = [];
+			const wrap = (st: D1PreparedStatement): unknown => {
+				const all = async () => { const r = await st.all(); rows.push(r.meta.rows_read); return r; };
+				return { bind: (...a: unknown[]) => wrap(st.bind(...a)), all, run: all, first: async () => (await all()).results[0] ?? null };
+			};
+			const got = await get(url(id.kid, session), { ...testEnv, WITNESS_DB: { prepare: (q: string) => wrap(db().prepare(q)) } });
+			expect(got.body).toEqual({ kid: id.kid, session_id: session, receipts: [{ count: 20_000 }] });
+			console.log(`WITNESS_LATEST_COST session=${session} rows_read=${JSON.stringify(rows)}`);
+			expect(rows).toEqual([1]);
+			expect((await get(url(id.kid, session), { ...testEnv, WITNESS_DB: undefined })).status).toBe(503);
+		}
+	}, 60_000);
+
+	it('does not go with after and takes no other value: 400, never a list that could pass for it', async () => {
+		const id = await makeIdentity();
+		for (const more of ['&latest=1&after=1:' + tag(await mth(upTo(1))), '&latest=0', '&latest=', '&latest=true', '&latest=1&after=']) {
+			expect(await get(url(id.kid, LOG, more)), more).toMatchObject({ status: 400, body: { error: 'bad_request' } });
+		}
+	});
+
+	it('the spec and OpenAPI state it', async () => {
+		const doc = await (await call('/v1/witness/spec')).json() as Record<string, any>;
+		expect(doc.query.path).toContain('&latest=1');
+		expect(doc.query.latest).toContain('costs one row however long the session is');
+		expect(doc.query.errors).toContain('a latest that is not 1 or comes with after');
+		const api = await (await call('/openapi.json')).json() as Record<string, any>;
+		expect(api.paths[PATH].get.parameters.find((p: { name: string }) => p.name === 'latest')).toMatchObject({ in: 'query', required: false, schema: { type: 'string', enum: ['1'] } });
+	});
+});
+
 describe('witness logs: two at once', () => {
 	it('one of several different extensions is stored; the others are refused with it, and count against nothing', async () => {
 		const id = await makeIdentity();

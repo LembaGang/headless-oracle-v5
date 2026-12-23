@@ -6567,7 +6567,7 @@ const WITNESS_SPEC_DOC = {
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
-		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries two signed fields more, extends_count and extends_receipt_sha256. Those receipts and the batch statements are signed by a key used for nothing else (keys). A session_id that begins with "wl", digits and "-" in any other form is refused. The receipts of every other session, and every other existing request and response, are unchanged; but one address may read a limited number of rows a day (query.daily_reads).',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries two signed fields more, extends_count and extends_receipt_sha256. Those receipts and the batch statements are signed by a key used for nothing else (keys). A session_id that begins with "wl", digits and "-" in any other form is refused. The receipts of every other session, and every other existing request and response, are unchanged; but one address may read a limited number of rows a day (query.daily_reads). GET /v1/witness/checkpoints takes latest=1 for the newest receipt only (query.latest).',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6695,16 +6695,17 @@ const WITNESS_SPEC_DOC = {
 	},
 	query: {
 		method: 'GET',
-		path:   '/v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash>]',
+		path:   '/v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash> | &latest=1]',
 		response: '200 { "kid", "session_id", "receipts": [...], "next_after"?: "<count>:<last_entry_hash>" }',
 		ordering: 'At most 500 receipts ordered by count, then last_entry_hash, strictly after the (count, last_entry_hash) pair in after (default: from the start).',
 		query_sql: 'WHERE kid=? AND session_id=? AND (count, last_entry_hash) > (?, ?) ORDER BY count, last_entry_hash LIMIT 501 (SQLite row-value comparison, so the index bounds the scan; the 501st row only signals that next_after is needed).',
 		incremental: 'To ask only for what is new, send after with the count and last_entry_hash of the newest receipt you hold: the answer has the receipts after it, or an empty list. It costs the witness the rows it returns, however long the log is.',
+		latest: 'latest=1 returns the newest receipt only, in the same form: receipts has one, or none for an unknown pair, and there is never a next_after. Newest is the one with the highest count, then the highest last_entry_hash. It costs one row however long the session is, counts as that in daily_reads, and is "no-store". It is for asking whether receipts still come. It does not go with after, and takes no value but 1: otherwise 400 bad_request. A witness that does not know it answers with the list: more than one receipt, or a next_after, tells you so.',
 		caching: 'A page of a witness log (a session_id that begins with "wl1-") that carries next_after never changes, because a log is only ever extended: it comes with Cache-Control "public, max-age=86400, immutable" and may be kept. The last page of a log is "no-store". Pages of other sessions are not cached: a receipt can land between two others.',
 		pagination: 'next_after is the pair of the last receipt returned, present only when more exist; clients MUST follow it.',
 		unknown: 'An unknown (kid, session_id) pair returns 200 with an empty list.',
-		daily_reads: `One client address (as in submit.client_address) may have ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows read for it per UTC day by this list and GET /v1/witness/anchors together: one row for each receipt returned and one more for a full page, two for each batch, none for a page served from the cache. That is about twice the receipts of a year at 520 a day. Over it: 429 { "error": "quota_exceeded", "limit": "${WITNESS_READ_LIMIT}" } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC, and upgrade; go on then from the same after. A request with Authorization: Bearer <active Evidence plan key> is not counted and never refused for it. Counted in steps of about ${WITNESS_ADDRESS_READ_FLUSH} rows, so a little more may be read.`,
-		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, or a malformed after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED, or quota_exceeded (see daily_reads), with Retry-After.',
+		daily_reads: `One client address (as in submit.client_address) may have ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows read for it per UTC day by this list and GET /v1/witness/anchors together: one row for each receipt returned and one more for a full page, one for latest=1, two for each batch, none for a page served from the cache. That is about twice the receipts of a year at 520 a day. Over it: 429 { "error": "quota_exceeded", "limit": "${WITNESS_READ_LIMIT}" } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC, and upgrade; go on then from the same after. A request with Authorization: Bearer <active Evidence plan key> is not counted and never refused for it. Counted in steps of about ${WITNESS_ADDRESS_READ_FLUSH} rows, so a little more may be read.`,
+		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, a malformed after, or a latest that is not 1 or comes with after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED, or quota_exceeded (see daily_reads), with Retry-After.',
 		access: 'Public, no auth, CORS *.',
 	},
 	receipt: {
@@ -8212,8 +8213,12 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const kid = p.get('kid');
 		const sessionId = p.get('session_id');
 		const after = p.get('after');
+		const latest = p.get('latest');
 		if (kid === null || sessionId === null || !WITNESS_B64U_32.test(kid) || sessionId.length < 1 || sessionId.length > 128) {
 			return wj({ error: 'bad_request' }, 400);
+		}
+		if (latest !== null && (latest !== '1' || after !== null)) {
+			return wj({ error: 'bad_request', message: 'latest=1 asks for the newest receipt only. It takes no other value and does not go with after.' }, 400);
 		}
 		let afterCount = 0;
 		let afterHash = '';
@@ -8227,7 +8232,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const isLog = isWitnessLog(sessionId);
 		const cacheKey = witnessPageCacheKey(kid, sessionId, afterCount, afterHash);
 		const pageHeaders = { 'Cache-Control': WITNESS_FULL_PAGE_CACHE };
-		if (isLog) {
+		if (isLog && latest === null) {
 			// Only the body is kept: the other headers are this caller's own.
 			const hit = await caches.default.match(cacheKey).catch(() => undefined);
 			if (hit) return new Response(hit.body, { headers: wj(null, 200, pageHeaders).headers });
@@ -8237,6 +8242,12 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			await ensureWitnessSchema(env);
 			const reads = await listReads(env.WITNESS_DB);
 			if (reads instanceof Response) return reads;
+			if (latest !== null) {
+				const { results, meta } = await env.WITNESS_DB.prepare(WITNESS_LATEST_SQL).bind(kid, sessionId).all<{ receipt_json: string }>();
+				await noteWitnessRowsRead(env.WITNESS_DB, meta, now);
+				if (reads) await countWitnessAddressReads(env.WITNESS_DB, reads, meta.rows_read);
+				return wj({ kid, session_id: sessionId, receipts: results.map((r) => JSON.parse(r.receipt_json)) }, 200, { 'Cache-Control': 'no-store' });
+			}
 			// One extra row tells us whether a next page exists.
 			const { results, meta } = await env.WITNESS_DB.prepare(WITNESS_PAGE_SQL)
 				.bind(kid, sessionId, afterCount, afterHash, WITNESS_PAGE_SIZE + 1)
@@ -13695,11 +13706,12 @@ const OPENAPI_SPEC = {
 				tags:        ['Audit'],
 				summary:     'List witness receipts for a (kid, session_id)',
 				description: 'Returns at most 500 receipts ordered by count, then last_entry_hash, strictly after the pair in after. ' +
-					'next_after is present only when more exist; clients MUST follow it. An unknown pair returns 200 with an empty list. Public, no auth.',
+					'next_after is present only when more exist; clients MUST follow it. With latest=1 only the newest receipt. An unknown pair returns 200 with an empty list. Public, no auth.',
 				parameters: [
 					{ name: 'kid',        in: 'query', required: true,  schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } },
 					{ name: 'session_id', in: 'query', required: true,  schema: { type: 'string', minLength: 1, maxLength: 128 } },
 					{ name: 'after',      in: 'query', required: false, schema: { type: 'string', pattern: '^\\d+:sha256:[0-9a-f]{64}$' }, description: '<count>:<last_entry_hash> of the last receipt already read.' },
+					{ name: 'latest',     in: 'query', required: false, schema: { type: 'string', enum: ['1'] }, description: 'Only the newest receipt (highest count), or an empty list; never next_after. Not together with after.' },
 				],
 				responses: {
 					'200': { description: 'Receipts page', content: { 'application/json': { schema: {
@@ -13712,7 +13724,7 @@ const OPENAPI_SPEC = {
 							next_after: { type: 'string', description: 'Present only when more receipts exist.' },
 						},
 					} } } },
-					'400': { description: 'bad_request: a missing or malformed parameter', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'400': { description: 'bad_request: a missing or malformed parameter, or latest together with after', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'429': { description: `RATE_LIMITED, or quota_exceeded with limit ${WITNESS_READ_LIMIT}: this address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows this UTC day; see Retry-After`, content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'503': { description: 'witness_unavailable', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
