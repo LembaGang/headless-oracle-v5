@@ -6129,6 +6129,49 @@ async function noteWitnessRowsRead(db: D1Database, meta: { rows_read?: number } 
 		.bind(now.toISOString().slice(0, 10), n).run().catch(() => { _witnessRowsRead += n; });
 }
 
+// Rows the two lists (checkpoints and batches) may read from D1 for one client address a UTC
+// day. An honest auditor of a year-old log written at the command's top speed (520 receipts
+// a day) reads 190,000 rows for the log and at most 106,000 for a year of batches. This is
+// more than both, at any speed the limiter allows. Before it, one address could read the
+// Free plan's 5,000,000 a day for the whole account in under three hours; now it takes 13.
+const WITNESS_ADDRESS_ROWS_READ = 400_000;
+const WITNESS_READ_LIMIT        = 'address_reads';
+// Counted in witness_usage under read:<address hash>, one write per this many rows (a full
+// page), so an address costs at most 800 writes a day. An isolate can so be this much
+// behind, and requests that arrive together can each read one page too many.
+const WITNESS_ADDRESS_READ_FLUSH = 500;
+interface WitnessReads { day: string; pool: string; stored: number; pending: number }
+let _witnessReads = new Map<string, WitnessReads>();
+let _witnessReadsDay = '';
+async function witnessAddressReads(env: Env, db: D1Database, now: Date, clientKey: string): Promise<WitnessReads> {
+	const day = now.toISOString().slice(0, 10);
+	if (_witnessReadsDay !== day) {
+		_witnessReads = new Map();
+		_witnessReadsDay = day;
+	}
+	const pool = `read:${await witnessAddressHash(env, day, clientKey)}`;
+	let reads = _witnessReads.get(pool);
+	if (!reads) {
+		const row = await db.prepare(`SELECT n FROM witness_usage WHERE day = ? AND pool = ?`).bind(day, pool).first<{ n: number }>();
+		reads = { day, pool, stored: row?.n ?? 0, pending: 0 };
+		_witnessReads.set(pool, reads);
+	}
+	return reads;
+}
+async function countWitnessAddressReads(db: D1Database, reads: WitnessReads, rows: number): Promise<void> {
+	reads.pending += rows;
+	if (reads.pending < WITNESS_ADDRESS_READ_FLUSH) return;
+	const n = reads.pending;
+	reads.pending = 0;
+	try {
+		const row = await db.prepare(`INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?) ON CONFLICT (day, pool) DO UPDATE SET n = n + excluded.n RETURNING n`)
+			.bind(reads.day, reads.pool, n).first<{ n: number }>();
+		reads.stored = row!.n;
+	} catch {
+		reads.pending += n;
+	}
+}
+
 function secondsToUtcMidnight(t: Date): number {
 	const next = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
 	return Math.min(86_400, Math.max(1, Math.ceil((next - t.getTime()) / 1000)));
@@ -6223,6 +6266,7 @@ export function clearWitnessSchemaCache(): void {
 	_witnessOverLimit = new Map();
 	_witnessOverLimitDay = '';
 	_witnessRowsRead = 0;
+	_witnessReads = new Map();
 }
 
 // Mirrors migrations-witness/0001 to 0006 (0005 through
@@ -6498,7 +6542,7 @@ const WITNESS_SPEC_DOC = {
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
-		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries two signed fields more, extends_count and extends_receipt_sha256. Those receipts and the batch statements are signed by a key used for nothing else (keys). A session_id that begins with "wl", digits and "-" in any other form is refused. The receipts of every other session, and every other existing request and response, are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries two signed fields more, extends_count and extends_receipt_sha256. Those receipts and the batch statements are signed by a key used for nothing else (keys). A session_id that begins with "wl", digits and "-" in any other form is refused. The receipts of every other session, and every other existing request and response, are unchanged; but one address may read a limited number of rows a day (query.daily_reads).',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6634,7 +6678,8 @@ const WITNESS_SPEC_DOC = {
 		caching: 'A page of a witness log (a session_id that begins with "wl1-") that carries next_after never changes, because a log is only ever extended: it comes with Cache-Control "public, max-age=86400, immutable" and may be kept. The last page of a log is "no-store". Pages of other sessions are not cached: a receipt can land between two others.',
 		pagination: 'next_after is the pair of the last receipt returned, present only when more exist; clients MUST follow it.',
 		unknown: 'An unknown (kid, session_id) pair returns 200 with an empty list.',
-		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, or a malformed after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED with Retry-After.',
+		daily_reads: `One client address (as in submit.client_address) may have ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows read for it per UTC day by this list and GET /v1/witness/anchors together: one row for each receipt returned and one more for a full page, two for each batch, none for a page served from the cache. That is about twice the receipts of a year at 520 a day. Over it: 429 { "error": "quota_exceeded", "limit": "${WITNESS_READ_LIMIT}" } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC, and upgrade; go on then from the same after. A request with Authorization: Bearer <active Evidence plan key> is not counted and never refused for it. Counted in steps of about ${WITNESS_ADDRESS_READ_FLUSH} rows, so a little more may be read.`,
+		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, or a malformed after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED, or quota_exceeded (see daily_reads), with Retry-After.',
 		access: 'Public, no auth, CORS *.',
 	},
 	receipt: {
@@ -7320,7 +7365,7 @@ function witnessAnchorRetryAfter(now: Date): number {
 
 // GET /v1/witness/anchor, /v1/witness/anchors and /v1/witness/anchors/<batch>
 // (.json, .ots, /leaves). Null for any other path. The caller has the limiter.
-async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: Date, wj: WitnessJson, rateLimit: () => Promise<Response | null>): Promise<Response | null> {
+async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: Date, wj: WitnessJson, rateLimit: () => Promise<Response | null>, listReads: (db: D1Database) => Promise<WitnessReads | Response | null>): Promise<Response | null> {
 	const file = /^\/v1\/witness\/anchors\/([^/]+?)(\.json|\.ots|\/leaves)$/.exec(url.pathname);
 	const one = url.pathname === '/v1/witness/anchor';
 	if (!one && !file && url.pathname !== '/v1/witness/anchors') return null;
@@ -7382,12 +7427,15 @@ async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: D
 			});
 		}
 		if (!file) {
+			const reads = await listReads(db);
+			if (reads instanceof Response) return reads;
 			const { results, meta } = await db.prepare(
 				`SELECT a.batch, a.statement, a.statement_sha256, o.status, o.bitcoin_heights
 				 FROM witness_anchors AS a LEFT JOIN witness_anchor_ots AS o ON o.batch = a.batch
 				 WHERE a.batch > ? ORDER BY a.batch LIMIT ?`,
 			).bind(Number(after ?? 0), WITNESS_ANCHORS_PAGE_SIZE + 1).all<{ batch: number; statement: string; statement_sha256: string; status: string; bitcoin_heights: string }>();
 			await noteWitnessRowsRead(db, meta, now);
+			if (reads) await countWitnessAddressReads(db, reads, meta.rows_read);
 			const page = results.slice(0, WITNESS_ANCHORS_PAGE_SIZE);
 			const out: Record<string, unknown> = {
 				anchors: page.map((r) => ({ batch: JSON.parse(r.statement), sha256: r.statement_sha256, ots_status: r.status, bitcoin_heights: JSON.parse(r.bitcoin_heights) })),
@@ -8115,7 +8163,24 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			return unavailable();
 		}
 	}
-	const anchors = await handleWitnessAnchors(request, env, url, now, wj, () => rateLimited(env.WITNESS_GET_RL, 'WITNESS_GET_RL', clientKey));
+	// The day's rows of the two lists. Not for an active Evidence key, which neither meets the
+	// limit nor uses up the address's. Null: not counted.
+	const listReads = async (db: D1Database): Promise<WitnessReads | Response | null> => {
+		const auth = request.headers.get('Authorization');
+		if (auth !== null && WITNESS_KEY_HEADER.test(auth)) {
+			const read = await readKeyRecord(await sha256Hex(auth.slice('Bearer '.length)), env).catch(() => null);
+			if (read?.state === 'found' && read.record.status === 'active' && EVIDENCE_PLANS.has(read.record.plan ?? '')) return null;
+		}
+		const reads = await witnessAddressReads(env, db, now, clientKey);
+		if (reads.stored + reads.pending < WITNESS_ADDRESS_ROWS_READ) return reads;
+		const retryAfter = secondsToUtcMidnight(now);
+		return wj({
+			error: 'quota_exceeded', limit: WITNESS_READ_LIMIT,
+			message: `This network address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows of receipts and batches this UTC day, the most one may for free. It resets at 00:00 UTC; go on then from the same after. An Evidence plan key has no such limit.`,
+			retry_after_seconds: retryAfter, upgrade: witnessUpgrade(),
+		}, 429, { 'Retry-After': String(retryAfter) });
+	};
+	const anchors = await handleWitnessAnchors(request, env, url, now, wj, () => rateLimited(env.WITNESS_GET_RL, 'WITNESS_GET_RL', clientKey), listReads);
 	if (anchors) return anchors;
 	if (url.pathname !== '/v1/witness/checkpoints') return null;
 
@@ -8150,11 +8215,14 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		if (!env.WITNESS_DB) return unavailable();
 		try {
 			await ensureWitnessSchema(env);
+			const reads = await listReads(env.WITNESS_DB);
+			if (reads instanceof Response) return reads;
 			// One extra row tells us whether a next page exists.
 			const { results, meta } = await env.WITNESS_DB.prepare(WITNESS_PAGE_SQL)
 				.bind(kid, sessionId, afterCount, afterHash, WITNESS_PAGE_SIZE + 1)
 				.all<{ count: number; last_entry_hash: string; receipt_json: string }>();
 			await noteWitnessRowsRead(env.WITNESS_DB, meta, now);
+			if (reads) await countWitnessAddressReads(env.WITNESS_DB, reads, meta.rows_read);
 			const page = results.slice(0, WITNESS_PAGE_SIZE);
 			const out: Record<string, unknown> = {
 				kid,
@@ -13625,7 +13693,7 @@ const OPENAPI_SPEC = {
 						},
 					} } } },
 					'400': { description: 'bad_request: a missing or malformed parameter', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'429': { description: 'RATE_LIMITED; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'429': { description: `RATE_LIMITED, or quota_exceeded with limit ${WITNESS_READ_LIMIT}: this address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows this UTC day; see Retry-After`, content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'503': { description: 'witness_unavailable', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},

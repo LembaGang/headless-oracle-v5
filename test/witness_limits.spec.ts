@@ -282,6 +282,96 @@ describe('witness limits: counting', () => {
 	});
 });
 
+describe('witness limits: reading', () => {
+	const COLUMNS = 'kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at';
+	const LOG = `wl1-${'r'.repeat(42)}A`;
+	const KID = 'K'.repeat(43);
+	const fill = (session: string, n: number) => db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < ?3)
+		INSERT INTO witness_checkpoints (${COLUMNS}) SELECT ?1, ?2, n, 'sha256:' || printf('%064x', n), '{}', 'sha256:' || ?2 || n, 'x', '2026-12-22', 'false', json_object('count', n), 'x' FROM c`).bind(KID, session, n).run();
+	const get = async (path: string, ip: string, headers: Record<string, string> = {}) => {
+		const ctx = createExecutionContext();
+		const res = await worker.fetch(new Request(`http://example.com${path}`, { headers: { 'CF-Connecting-IP': ip, ...headers } }), asEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		return { status: res.status, body: await res.json() as Record<string, any>, headers: res.headers };
+	};
+	const listOf = (session: string, after?: number) => `${PATH}?${new URLSearchParams({ kid: KID, session_id: session, ...(after ? { after: `${after}:sha256:${after.toString(16).padStart(64, '0')}` } : {}) })}`;
+	const readBy = async (ip: string) => (await usage())[`read:${await hash(ip)}`] ?? 0;
+
+	it('one address may have 400,000 rows read a day by both lists, old sessions included; then 429 until midnight, for nobody else', async () => {
+		await fill('gate', 600);
+		await fill(LOG, 600);
+		const ip = '203.0.113.40';
+		const paths = [listOf('gate'), listOf(LOG), '/v1/witness/anchors'];
+		await set(`read:${await hash(ip)}`, 399_999);
+		clearWitnessSchemaCache();
+		expect((await get(listOf('gate'), ip)).status).toBe(200);
+		expect(await readBy(ip)).toBe(400_500);
+		for (const forget of [false, true]) {
+			if (forget) clearWitnessSchemaCache();
+			for (const path of paths) isRefusal(await get(path, ip), 'address_reads');
+		}
+		expect(await readBy(ip)).toBe(400_500);
+		for (const path of paths) expect((await get(path, '203.0.113.41')).status, path).toBe(200);
+		// That one's full page of the log is in the cache now, and costs nobody anything.
+		expect((await get(listOf(LOG), ip)).status).toBe(200);
+		isRefusal(await get(listOf(LOG, 500), ip), 'address_reads');
+		// Reading one proof and sending checkpoints go on.
+		expect((await get(`/v1/witness/anchor?kid=${KID}&session_id=gate&count=1&last_entry_hash=sha256:${'1'.padStart(64, '0')}`, ip)).status).toBe(202);
+		expect((await send(await makeIdentity(), 1, ip)).status).toBe(201);
+	});
+
+	it('an auditor of a year-old log at 520 receipts a day, and of a year of batches, stays under it, in one go', async () => {
+		await fill('gate', 5_000);
+		const ip = '203.0.113.42';
+		let read = 0;
+		for (let after: number | undefined, more = true; more;) {
+			const r = await get(listOf('gate', after), ip);
+			read += r.body.receipts.length;
+			more = !!r.body.next_after;
+			after = read;
+		}
+		expect(read).toBe(5_000);
+		const perReceipt = (await readBy(ip)) / 5_000;
+		expect(perReceipt).toBeLessThan(1.01);
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 300) INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, high_water, created_at) SELECT n, '{}', 's', 1, '', '2026-12-22', 'x' FROM c`).run();
+		await db().prepare(`INSERT INTO witness_anchor_ots (batch, status, bitcoin_heights, created_at, updated_at) SELECT batch, 'pending', '[]', 'x', 'x' FROM witness_anchors`).run();
+		const before = await readBy(ip);
+		for (let after = 0; after < 300; after += 100) await get(`/v1/witness/anchors?after=${after}`, ip);
+		const perBatch = ((await readBy(ip)) - before) / 300;
+		const year = Math.ceil(520 * 365 * perReceipt + 6 * 24 * 365 * perBatch);
+		console.log(`WITNESS_READ_YEAR rows=${year} per_receipt=${perReceipt} per_batch=${perBatch}`);
+		expect(perBatch).toBeGreaterThan(1.5);
+		expect(year).toBeLessThan(400_000);
+	});
+
+	it('asking only for what is new costs no write until a page\'s worth has been read, and an Evidence key is not counted', async () => {
+		await fill('gate', 600);
+		const ip = '203.0.113.43';
+		for (let i = 0; i < 20; i++) expect((await get(listOf('gate', 599), ip)).body.receipts).toHaveLength(1);
+		expect(await readBy(ip)).toBe(0);
+		const raw = `ho_live_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+		const put = (status: string) => env.ORACLE_API_KEYS.put(hex(keyHash), JSON.stringify({ plan: 'evidence_starter', status }));
+		const keyHash = await sha(raw);
+		await put('active');
+		await set(`read:${await hash(ip)}`, 400_000);
+		clearWitnessSchemaCache();
+		expect((await get(listOf('gate'), ip, { Authorization: `Bearer ${raw}` })).status).toBe(200);
+		expect(await readBy(ip)).toBe(400_000);
+		isRefusal(await get(listOf('gate'), ip), 'address_reads');
+		// A key that is not active, unknown or malformed is an address like any other.
+		await put('cancelled');
+		clearApiKeyCache();
+		for (const k of [raw, raw.replace(/.$/, (c) => (c === '0' ? '1' : '0')), 'x']) isRefusal(await get(listOf('gate'), ip, { Authorization: `Bearer ${k}` }), 'address_reads');
+	});
+
+	it('the spec and OpenAPI state it', async () => {
+		const [doc, api] = [(await get('/v1/witness/spec', '203.0.113.44')).body, (await get('/openapi.json', '203.0.113.44')).body];
+		expect(doc.query.daily_reads).toContain('400,000 rows');
+		expect(doc.query.daily_reads).toContain('"limit": "address_reads"');
+		expect(api.paths[PATH].get.responses['429'].description).toContain('address_reads');
+	});
+});
+
 describe('witness limits: what is served about them', () => {
 	it('the spec, OpenAPI, the prices and the plan texts name every limit and its code', async () => {
 		const get = async (path: string, init?: RequestInit) => { const ctx = createExecutionContext(); const r = await worker.fetch(new Request(`http://example.com${path}`, init), asEnv, ctx); await waitOnExecutionContext(ctx); return r.text(); };
