@@ -2892,6 +2892,16 @@ function redactForLog(s: string): string {
 		.replace(/\bre_[A-Za-z0-9_]{8,}/g, 're_[removed]');
 }
 
+// Text from outside inside a sentence of ours: on one line, in quotes, at most 200 characters.
+function quoteForeign(raw: string): string {
+	return JSON.stringify(raw.replace(/[\p{C}\p{Z}]+/gu, ' ').slice(0, 200));
+}
+// The same in a mail to the owner, where it must not be markup either: a stranger's intake could
+// otherwise put a link or a false notice there.
+function quoteForMail(raw: string): string {
+	return quoteForeign(raw).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 // B-336: the domain of an address, for a log line; 'none' when there is no
 // address. A log is not a customer record.
 function emailDomainForLog(addr: unknown): string {
@@ -2962,7 +2972,7 @@ async function recordRefereePurchase(
 <li><strong>Amount:</strong> ${refereePriceAmount(args.service)} ${spec.currency}</li>
 <li><strong>Paddle price:</strong> ${spec.price_id}</li>
 <li><strong>Paddle transaction:</strong> ${args.transactionId}</li>
-<li><strong>Customer:</strong> ${args.customerEmail ?? 'not returned by Paddle'}</li>
+<li><strong>Customer:</strong> ${args.customerEmail ? quoteForMail(args.customerEmail) : 'not returned by Paddle'}</li>
 <li><strong>When:</strong> ${args.occurredAt}</li>
 </ul>
 <p>A paid entry buys the run and the published record, never the verdict.</p>`,
@@ -3572,7 +3582,7 @@ async function sendFounderMintLine(
 	args: { plan: string; transactionId: string; customerEmail: string | null; customerEmailSent: boolean; supabaseStored: boolean; claimFilled: boolean },
 ): Promise<void> {
 	if (!env.RESEND_API_KEY) return;
-	const domain = args.customerEmail?.includes('@') ? args.customerEmail.split('@').pop() : 'none';
+	const domain = safeIdent(emailDomainForLog(args.customerEmail), 200);
 	try {
 		const res = await fetch('https://api.resend.com/emails', {
 			method:  'POST',
@@ -6884,7 +6894,7 @@ function witnessUpgrade() {
 // transaction, and the x402 ledger row written at verification has it too.
 async function recordUnstoredPayment(env: Env, identity: string, payment: Record<string, unknown>, reason: 'write_failed' | 'lost_race'): Promise<void> {
 	const tx = String(payment.transaction ?? '');
-	console.error(`WITNESS_PAID_UNSTORED reason=${reason} identity=${identity} tx=${tx}`);
+	console.error(`WITNESS_PAID_UNSTORED reason=${reason} identity=${JSON.stringify(identity)} tx=${tx}`); // the session_id in it is the caller's text
 	try {
 		// B-445 T3: the metadata lets the payment sweep count unconsumed records
 		// from one list call, without reading each value.
@@ -8628,7 +8638,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			} catch (err: unknown) {
 				// The row still says pending; a settled transaction is also in the
 				// x402 ledger (recordX402Settlement). This line names both.
-				console.error(`WITNESS_PAYMENT_UPDATE_FAILED identity=${identity} tx=${String(payment.transaction)} settlement=${String(payment.settlement)} err=${err instanceof Error ? err.message : 'unknown'}`);
+				console.error(`WITNESS_PAYMENT_UPDATE_FAILED identity=${JSON.stringify(identity)} tx=${String(payment.transaction)} settlement=${String(payment.settlement)} err=${err instanceof Error ? err.message : 'unknown'}`);
 			}
 		} else if (payment && payment.settlement === 'settled') {
 			settlementHeaders = x402SettlementHeaders(paidVersion, { success: true, transaction: String(payment.transaction ?? ''), network: payment.network });
@@ -15465,7 +15475,7 @@ const SIGNED_FIELD_SETS = {
 function unsupportedSchemaVersionBody(value: string): Record<string, unknown> {
 	return {
 		error:     'UNSUPPORTED_SCHEMA_VERSION',
-		message:   `schema_version ${value} is not served. Omit it for v5.0 (the default), or ask for v5.1.`,
+		message:   `schema_version ${safeIdent(value)} is not served. Omit it for v5.0 (the default), or ask for v5.1.`,
 		supported: [...SCHEMA_VERSIONS],
 	};
 }
@@ -16369,7 +16379,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 						isError: true,
 						content: [{ type: 'text', text: JSON.stringify({
 							error:     'UNKNOWN_MIC',
-							message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+							message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 							supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 						}) }],
 					});
@@ -16405,7 +16415,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 						isError: true,
 						content: [{ type: 'text', text: JSON.stringify({
 							error:     'UNKNOWN_MIC',
-							message:   `Unsupported exchange: ${mic}.`,
+							message:   `Unsupported exchange: ${safeIdent(mic)}.`,
 							supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 						}) }],
 					});
@@ -16458,7 +16468,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 				});
 			}
 
-			return rpcError(-32601, `Method not found: tools/call/${name}`);
+			return rpcError(-32601, `Method not found: tools/call/${quoteForeign(String(name))}`);
 		}
 
 		case 'resources/list':
@@ -16484,7 +16494,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 					}],
 				});
 			}
-			return rpcError(-32602, `Unknown resource uri: ${uri}`);
+			return rpcError(-32602, `Unknown resource uri: ${quoteForeign(String(uri))}`);
 		}
 
 		case 'prompts/list':
@@ -16548,11 +16558,11 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 					],
 				});
 			}
-			return rpcError(-32602, `Unknown prompt name: ${pn}`);
+			return rpcError(-32602, `Unknown prompt name: ${quoteForeign(String(pn))}`);
 		}
 
 		default:
-			return rpcError(-32601, `Method not found: ${method}`);
+			return rpcError(-32601, `Method not found: ${quoteForeign(String(method))}`);
 	}
 }
 
@@ -17346,7 +17356,7 @@ export default {
 					return json(buildX402ScanPayload(env.ORACLE_PAYMENT_ADDRESS, 'https://headlessoracle.com/v5/status/x402', 'status'), 402, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...buildX402IndexHeaders(env.ORACLE_PAYMENT_ADDRESS, 'status', 'https://headlessoracle.com/v5/status/x402', { bazaar: buildBazaarExtension('status') }) });
 				}
 				if (!MARKET_CONFIGS[mic]) {
-					return json({ error: 'UNSUPPORTED_MIC', message: `Unsupported MIC: ${mic}. See /v5/exchanges for the supported list.` }, 400);
+					return json({ error: 'UNSUPPORTED_MIC', message: `Unsupported MIC: ${safeIdent(mic)}. See /v5/exchanges for the supported list.` }, 400);
 				}
 				const x402Resource = `https://headlessoracle.com/v5/status/x402?mic=${encodeURIComponent(mic)}`;
 				const paymentHeader = getPaymentHeader(request);
@@ -17733,7 +17743,7 @@ export default {
 				if (!mic || !MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   mic ? `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.` : 'mic parameter is required.',
+						message:   mic ? `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.` : 'mic parameter is required.',
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -17866,7 +17876,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -17905,7 +17915,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -17942,7 +17952,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -18117,7 +18127,7 @@ export default {
 				if (unknownMics.length > 0) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange(s): ${unknownMics.join(', ')}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange(s): ${unknownMics.map((m) => safeIdent(m)).join(', ')}. See /v5/exchanges for supported markets.`,
 						unknown:   unknownMics,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
@@ -21949,16 +21959,16 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 						body: JSON.stringify({
 							from:    'Headless Oracle <hello@headlessoracle.com>',
 							to:      [FOUNDER_NOTIFICATION_EMAIL],
-							subject: `Referee intake: ${intakeValues.implementation}`,
+							subject: `Referee intake: ${safeIdent(intakeValues.implementation)}`,
 							html: `<p>A conformance entry intake was submitted. Nothing is scheduled automatically.</p>
 <ul>
-<li><strong>Implementation:</strong> ${intakeValues.implementation}</li>
-<li><strong>Repository or URL:</strong> ${intakeValues.repository_or_url}</li>
-<li><strong>Format:</strong> ${intakeValues.format}</li>
-<li><strong>Version:</strong> ${intakeValues.version}</li>
-<li><strong>Methodology version read:</strong> ${intakeValues.methodology_version_read}</li>
+<li><strong>Implementation:</strong> ${quoteForMail(intakeValues.implementation)}</li>
+<li><strong>Repository or URL:</strong> ${quoteForMail(intakeValues.repository_or_url)}</li>
+<li><strong>Format:</strong> ${quoteForMail(intakeValues.format)}</li>
+<li><strong>Version:</strong> ${quoteForMail(intakeValues.version)}</li>
+<li><strong>Methodology version read:</strong> ${quoteForMail(intakeValues.methodology_version_read)}</li>
 <li><strong>Consents to be named:</strong> ${intakeConsent ? 'yes' : 'no'}</li>
-<li><strong>Contact:</strong> ${intakeEmail}</li>
+<li><strong>Contact:</strong> ${quoteForMail(intakeEmail)}</li>
 <li><strong>Intake id:</strong> ${intakeId}</li>
 <li><strong>Paddle transaction:</strong> ${intakeCheckout.transactionId}</li>
 </ul>
@@ -22465,7 +22475,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 				const fromParam = url.searchParams.get('from') ?? null;
 
 				if (micParam && !MARKET_CONFIGS[micParam]) {
-					return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${micParam}. See /v5/exchanges.` }, 400);
+					return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(micParam)}. See /v5/exchanges.` }, 400);
 				}
 
 				try {
@@ -22981,7 +22991,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 		if (cardMatch) {
 			const cardMic = cardMatch[1];
 			if (!MARKET_CONFIGS[cardMic]) {
-				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${cardMic}. See /v5/exchanges.` }, 404);
+				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(cardMic)}. See /v5/exchanges.` }, 404);
 			}
 			const cardCacheKey = `card_svg:${cardMic}`;
 			const cachedSvg = await env.ORACLE_TELEMETRY.get(cardCacheKey);
@@ -23019,7 +23029,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 		if (badgeMatch) {
 			const badgeMic = badgeMatch[1];
 			if (!MARKET_CONFIGS[badgeMic]) {
-				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${badgeMic}. See /v5/exchanges.` }, 404);
+				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(badgeMic)}. See /v5/exchanges.` }, 404);
 			}
 			const badgeStatus = getScheduleStatus(badgeMic, now).status;
 			const colors: Record<string, string> = {
@@ -23369,7 +23379,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[sampleVenue]) {
 				return sampleStrip(json({
 					error:     'UNKNOWN_VENUE',
-					message:   `Unsupported venue: ${sampleVenue}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported venue: ${safeIdent(sampleVenue)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400));
 			}
@@ -23548,7 +23558,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[safeVenue]) {
 				return json({
 					error:     'UNKNOWN_VENUE',
-					message:   `Unsupported venue: ${safeVenue}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported venue: ${safeIdent(safeVenue)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400);
 			}
@@ -23767,7 +23777,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[v1Mic]) {
 				return v1Strip(json({
 					error:     'UNKNOWN_MIC',
-					message:   `Unsupported exchange: ${v1Mic}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported exchange: ${safeIdent(v1Mic)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400));
 			}

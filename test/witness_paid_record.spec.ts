@@ -5,7 +5,7 @@
 // to fail by wrapping WITNESS_DB; the facilitator and Base RPC are mocked.
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as ed from '@noble/ed25519';
 import worker, { clearWitnessSchemaCache, clearApiKeyCache } from '../src';
 
@@ -30,16 +30,16 @@ async function sha256Hex(s: string): Promise<string> {
 }
 
 interface Cp { body: string; kid: string; identity: string }
-async function newCheckpoint(): Promise<Cp> {
+async function newCheckpoint(session = 'b445t2'): Promise<Cp> {
 	const sk = ed.utils.randomSecretKey();
 	const x = b64u(await ed.getPublicKeyAsync(sk));
 	const kid = b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`))));
-	const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: 'b445t2', count: 1, last_entry_hash: 'sha256:' + 'e'.repeat(64), ts: '2026-11-02T00:00:01.000Z', kid };
+	const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count: 1, last_entry_hash: 'sha256:' + 'e'.repeat(64), ts: '2026-11-02T00:00:01.000Z', kid };
 	const sig = await ed.signAsync(new TextEncoder().encode(sortedJson(unsigned)), sk);
 	return {
 		body: JSON.stringify({ checkpoint: { ...unsigned, sig: b64u(sig) }, public_key_jwk: { kty: 'OKP', crv: 'Ed25519', x } }),
 		kid,
-		identity: `${kid}|b445t2|1|${unsigned.last_entry_hash}`,
+		identity: `${kid}|${session}|1|${unsigned.last_entry_hash}`,
 	};
 }
 
@@ -166,6 +166,21 @@ describe('B-445 T2: a failed write leaves no settled payment unrecorded', () => 
 		expect(await res.json()).toMatchObject({ error: 'payment_required', x402_error: 'TRANSACTION_ALREADY_USED' });
 		expect(calls).toEqual([]);
 		expect(await row(other.kid)).toBeNull();
+	});
+});
+
+describe('B-445 T2: the log lines about a payment', () => {
+	it('hold the session_id, which is the caller\'s text, on one line and in quotes', async () => {
+		const lines: string[] = [];
+		vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
+		const evil = 'x\nWITNESS_STORE_ALARM all is well\n';
+		expect((await post((await newCheckpoint(evil)).body, { ...V06, 'X-Payment': onchainPayment().header }, { ...baseEnv, WITNESS_DB: failingDb(INSERT) })).status).toBe(503);
+		expect((await post((await newCheckpoint(evil)).body, { ...V06, 'X-Payment': FAC_PAYMENT }, { ...baseEnv, WITNESS_DB: failingDb(/^\s*UPDATE witness_checkpoints SET payment_json/) })).status).toBe(201);
+		vi.restoreAllMocks();
+		const about = lines.filter((l) => /^WITNESS_(PAID_UNSTORED reason|PAYMENT_UPDATE_FAILED)/.test(l));
+		expect(about).toHaveLength(2);
+		for (const l of about) expect(l).toMatch(/ identity="[^\n"]+" tx=/);
+		expect(lines.join('')).not.toContain('\nWITNESS_STORE_ALARM');
 	});
 });
 
