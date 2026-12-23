@@ -204,10 +204,12 @@ describe('witness logs: what is refused', () => {
 		const doc = await (await call('/v1/witness/spec')).json() as Record<string, any>;
 		for (const [error, entries, from, x] of cases) {
 			const r = await send(id, entries, from, x);
-			expect(r.status, error).toBe(409);
+			// CHANGED (0.7, review of 23 December): a proof that is wrong is 422 (was 409).
+			expect(r.status, error).toBe(error === 'consistency_proof_invalid' ? 422 : 409);
 			expect(r.body).toEqual({ error, message: doc.submit.witness_logs.refusals.errors[error], latest: last, docs: 'https://api.headlessoracle.com/v1/witness/spec' });
 		}
 		expect(new Set(cases.map((c) => c[0]))).toEqual(new Set(Object.keys(doc.submit.witness_logs.refusals.errors)));
+		expect([doc.submit.witness_logs.refusals.status, doc.submit.witness_logs.refusals.status_of]).toEqual([409, { consistency_proof_invalid: 422 }]);
 		expect(await rows()).toEqual(storedBefore);
 		expect(await usage()).toEqual(usageBefore);
 		// Every stored one, the latest or not, is still answered with its receipt.
@@ -247,12 +249,142 @@ describe('witness logs: what is refused', () => {
 		const id = await makeIdentity();
 		await send(id, upTo(5));
 		const paid = { headers: { 'Witness-Spec': '0.6', 'X-Payment': 'not a payment' }, env: { ...testEnv, ORACLE_PAYMENT_ADDRESS: `0x${'1'.repeat(40)}` } };
-		expect(await send(id, upTo(9, { 1: 'x' }), 5, paid)).toMatchObject({ status: 409, body: { error: 'consistency_proof_invalid' } });
+		expect(await send(id, upTo(9, { 1: 'x' }), 5, paid)).toMatchObject({ status: 422, body: { error: 'consistency_proof_invalid' } });
 		expect((await send(id, upTo(9), 5, paid)).status).toBe(402);
 		await db().prepare('UPDATE witness_usage SET n = 600 WHERE pool = ?').bind(`key:${id.kid}`).run();
-		expect((await send(id, upTo(9, { 1: 'x' }), 5)).status).toBe(409);
+		expect((await send(id, upTo(9, { 1: 'x' }), 5)).status).toBe(422);
 		expect((await send(id, upTo(9), 5)).status).toBe(429);
 		expect(await rows()).toHaveLength(1);
+	});
+});
+
+describe('witness logs: a member named twice', () => {
+	it('is 400 anywhere in the body, whichever value comes last; other sessions are as before', async () => {
+		const id = await makeIdentity();
+		const make = async (session: string) => {
+			const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count: 1, last_entry_hash: tag(await mth(['a "count":9, b'])), ts: '2026-12-22T10:00:00.000Z', kid: id.kid };
+			return JSON.stringify({ checkpoint: { ...unsigned, sig: b64u(await ed.signAsync(enc.encode(sortedJson(unsigned)), id.sk)) }, public_key_jwk: { kty: 'OKP', crv: 'Ed25519', x: id.x } });
+		};
+		const post = async (body: string) => { const r = await call(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }); return [r.status, (await r.json() as { error?: string }).error]; };
+		const log = await make('wl1-a \\"count\\": 2');
+		const twice = (b: string) => [b.replace('"count":1', '"count":2,"count":1'), b.replace('"count":1', '"count":1, "co\\u0075nt" : 1'), b.replace('"kty"', '"kty":"x","kty"'), b.replace('{"checkpoint"', '{"checkpoint":1,"checkpoint"'), b.replace('"session_id"', '"session_id":"gate","session_id"')];
+		for (const b of twice(log)) expect(await post(b), b).toEqual([400, 'bad_request']);
+		expect(await rows()).toHaveLength(0);
+		// Names inside a string value and white space are no second member.
+		expect(await post(log.replace(/([{,])"/g, '$1\n\t "').replace('"count":', '"count" :'))).toEqual([201, undefined]);
+		const other = await make('gate');
+		expect(await post(twice(other)[0])).toEqual([201, undefined]);
+	});
+});
+
+describe('witness logs: pages that can never change', () => {
+	const COLUMNS = 'kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at';
+	const seed = (id: Identity, session: string, count: number, h: string) => db().prepare(`INSERT INTO witness_checkpoints (${COLUMNS}) VALUES (?1, ?2, ?3, ?4, '{}', 'sha256:' || ?3 || ?4, 'x', '2026-12-22', 'false', json_object('count', ?3, 'last_entry_hash', ?4), 'x')`).bind(id.kid, session, count, h);
+	const page = (n: number) => `sha256:${n.toString(16).padStart(64, '0')}`;
+	const url = (id: Identity, session: string, after?: string) => `${PATH}?${new URLSearchParams({ kid: id.kid, session_id: session, ...(after ? { after } : {}) })}`;
+	// D1 with the rows each request reads summed.
+	function metered() {
+		const seen = { read: 0, statements: 0 };
+		const wrap = (st: D1PreparedStatement): unknown => {
+			const all = async () => { const r = await st.all(); seen.read += r.meta.rows_read; seen.statements++; return r; };
+			return { bind: (...a: unknown[]) => wrap(st.bind(...a)), all, run: all, first: async () => (await all()).results[0] ?? null };
+		};
+		return { seen, env: { ...testEnv, WITNESS_DB: { prepare: (q: string) => wrap(db().prepare(q)) } } };
+	}
+	// Rows from before the one-history rule: two forks on the last place of the first page
+	// and just after it, so that the page's edge runs through one count.
+	async function oldLog(id: Identity, session: string, real?: string): Promise<void> {
+		const all: D1PreparedStatement[] = [];
+		for (let n = 1; n <= 498; n++) all.push(seed(id, session, n, page(n)));
+		for (const h of [1, 2, 3, 4]) all.push(seed(id, session, 499, page(h)));
+		all.push(seed(id, session, 600, real ?? page(600)));
+		await db().batch(all);
+	}
+
+	it('whatever is sent, a full page of a log stays the same bytes; a page of another session does not', async () => {
+		const id = await makeIdentity();
+		const e = upTo(600);
+		await oldLog(id, LOG, tag(await mth(e)));
+		await oldLog(id, 'gate');
+		const fresh = async (session: string, after?: [number, string]) => (await db().prepare(witnessSql().page).bind(id.kid, session, ...(after ?? [0, '']), 501).all()).results;
+		const afters: ([number, string] | undefined)[] = [undefined, [1, page(1)], [2, ''], [2, page(9)]];
+		const before = await Promise.all(afters.map((a) => fresh(LOG, a)));
+		for (const b of before) expect(b).toHaveLength(501);
+		expect(before[0].slice(498, 501).map((r) => r.count)).toEqual([499, 499, 499]);
+		// A fork on the page, on its edge, just after it, below every count and at the last one.
+		for (const [n, from] of [[3, undefined], [498, 497], [499, 498], [499, undefined], [500, 499], [599, 499], [600, 499]] as const) {
+			expect((await send(id, upTo(n, { 1: 'fork' }), from)).status, String(n)).toBe(409);
+		}
+		expect((await send(id, upTo(601, { 1: 'fork' }), 600)).status).toBe(422);
+		expect((await send(id, upTo(601), 600)).status).toBe(201);
+		expect((await send(id, upTo(640), 601)).status).toBe(201);
+		expect(await Promise.all(afters.map((a) => fresh(LOG, a)))).toEqual(before);
+		// The control: the same rows under another session, where a row lands on the page.
+		const gate = await fresh('gate');
+		expect((await send(id, upTo(3), undefined, { session: 'gate' })).status).toBe(201);
+		expect(await fresh('gate')).not.toEqual(gate);
+	}, 60_000);
+
+	it('are served from the cache: the same body, no row read, and even with the store gone', async () => {
+		const id = await makeIdentity();
+		await oldLog(id, LOG);
+		const m = metered();
+		const first = await call(url(id, LOG), {}, m.env);
+		const text = await first.text();
+		const readByPage = m.seen.read;
+		expect(first.headers.get('Cache-Control')).toBe('public, max-age=86400, immutable');
+		expect(JSON.parse(text).receipts).toHaveLength(500);
+		m.seen.statements = 0;
+		const again = await call(`${url(id, LOG)}&other=1`, {}, m.env);
+		expect(await again.text()).toBe(text);
+		expect(m.seen.statements).toBe(0);
+		expect(Object.fromEntries(again.headers)).toEqual(Object.fromEntries(first.headers));
+		expect((await call(url(id, LOG), {}, { ...testEnv, WITNESS_DB: undefined })).status).toBe(200);
+		// The rest: the last page changes, so it is asked for each time.
+		const rest = url(id, LOG, JSON.parse(text).next_after);
+		const last = await call(rest, {}, m.env);
+		expect([last.headers.get('Cache-Control'), (await last.json() as { receipts: unknown[] }).receipts.length]).toEqual(['no-store', 3]);
+		expect((await call(rest, {}, { ...testEnv, WITNESS_DB: undefined })).status).toBe(503);
+		console.log(`WITNESS_PAGE_COST full_page_rows_read=${readByPage}`);
+	});
+
+	it('exactly 500 receipts are not a full page: the 501st shows', async () => {
+		const id = await makeIdentity();
+		const e = upTo(500);
+		await db().batch([...Array.from({ length: 499 }, (_, i) => seed(id, LOG, i + 1, page(i + 1))), seed(id, LOG, 500, tag(await mth(e)))]);
+		const get = async () => { const r = await call(url(id, LOG)); return [r.headers.get('Cache-Control'), await r.json() as { next_after?: string }] as const; };
+		const [cc, p] = await get();
+		expect([cc, p.next_after]).toEqual(['no-store', undefined]);
+		expect((await send(id, upTo(501), 500)).status).toBe(201);
+		const [cc2, p2] = await get();
+		expect([cc2, p2.next_after]).toEqual(['public, max-age=86400, immutable', `500:${tag(await mth(e))}`]);
+	});
+
+	it('are never kept for another session, whose headers are as before', async () => {
+		const id = await makeIdentity();
+		await oldLog(id, 'gate');
+		const one = await call(url(id, 'gate'));
+		const text = await one.text();
+		expect([one.headers.get('Cache-Control'), JSON.parse(text).receipts.length]).toEqual([null, 500]);
+		expect((await send(id, upTo(3), undefined, { session: 'gate' })).status).toBe(201);
+		const two = await (await call(url(id, 'gate'))).text();
+		expect(two).not.toBe(text);
+		expect(two).toContain(tag(await mth(upTo(3))));
+	});
+
+	it('a page reads the rows it asks for and one more; asking for what is new reads next to none', async () => {
+		const id = await makeIdentity();
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 20000)
+			INSERT INTO witness_checkpoints (${COLUMNS}) SELECT ?1, ?2, n, 'sha256:' || printf('%064x', n), '{}', 'sha256:' || n, 'x', '2026-12-22', 'false', json_object('count', n), 'x' FROM c`).bind(id.kid, LOG).run();
+		const cost = async (after: [number, string]) => { const r = await db().prepare(witnessSql().page).bind(id.kid, LOG, ...after, 501).all(); return [r.results.length, r.meta.rows_read]; };
+		for (const [at, returned] of [[0, 501], [1, 501], [9_000, 501], [19_499, 501], [19_990, 10], [19_999, 1], [20_000, 0]]) {
+			const [n, read] = await cost([at, at ? page(at) : '']);
+			expect(n, String(at)).toBe(returned);
+			expect(read, String(at)).toBeLessThanOrEqual(returned + 1);
+		}
+		const got = await (await call(url(id, LOG, `19998:${page(19_998)}`))).json() as { receipts: { count: number }[]; next_after?: string };
+		expect([got.receipts.map((r) => r.count), got.next_after]).toEqual([[19_999, 20_000], undefined]);
+		expect((await (await call(url(id, LOG, `20000:${page(20_000)}`))).json() as { receipts: unknown[] }).receipts).toEqual([]);
 	});
 });
 
@@ -324,7 +456,9 @@ describe('witness logs: what is served about it', () => {
 		const body = post.requestBody.content['application/json'].schema;
 		expect(body.required).toEqual(['checkpoint', 'public_key_jwk']);
 		expect(body.properties.consistency.properties.path.maxItems).toBe(40);
-		expect(post.responses['409'].content['application/json'].schema.properties.error.enum).toEqual(Object.keys(doc.submit.witness_logs.refusals.errors));
+		const named = (status: string) => post.responses[status].content['application/json'].schema.properties.error.enum;
+		expect(named('422')).toEqual(['consistency_proof_invalid']);
+		expect([...named('409'), ...named('422')]).toEqual(Object.keys(doc.submit.witness_logs.refusals.errors));
 		expect(api.components.schemas.WitnessReceipt.properties.extends_count).toBeTruthy();
 		expect(api.components.schemas.WitnessReceipt.required).not.toContain('extends_count');
 	});
