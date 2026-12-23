@@ -58,7 +58,7 @@ beforeEach(async () => {
 	clearWitnessSchemaCache();
 	clearApiKeyCache();
 	await ensureWitnessSchema(asEnv);
-	for (const t of ['witness_checkpoints', 'witness_usage']) await db().prepare(`DELETE FROM ${t}`).run();
+	for (const t of ['witness_checkpoints', 'witness_usage', 'witness_anchors', 'witness_anchor_ots']) await db().prepare(`DELETE FROM ${t}`).run();
 });
 afterEach(() => vi.restoreAllMocks());
 

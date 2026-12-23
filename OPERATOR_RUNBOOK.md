@@ -18,6 +18,7 @@
 9. [Monitoring and Alerts](#9-monitoring-and-alerts)
 10. [Common Incidents and Fixes](#10-common-incidents-and-fixes)
 11. [Credentials Reference](#11-credentials-reference)
+12. [The Witness's Own Signing Key](#12-the-witnesss-own-signing-key)
 
 ---
 
@@ -404,6 +405,8 @@ Actual secret values are stored in Cloudflare Secrets and in a secure offline re
 | Credential            | Location                                        | Notes                              |
 |-----------------------|-------------------------------------------------|------------------------------------|
 | `ED25519_PRIVATE_KEY` | Cloudflare Secrets (headless-oracle-v5)         | Production signing key — never in repo |
+| `WITNESS_LOG_PRIVATE_KEY` | Cloudflare Secrets only; no copy exists     | Witness log receipts and batch statements, nothing else (section 12) |
+| Next witness key      | Offline, two copies in two places               | Its SHA-256 is pinned in the chirindo package |
 | `MASTER_API_KEY`      | Cloudflare Secrets (headless-oracle-v5)         | Full /v5/status access             |
 | `BETA_API_KEYS`       | Cloudflare Secrets (headless-oracle-v5)         | Comma-separated list of beta keys  |
 | Cloudflare account    | cloudflare.com — login via email                | See handover document              |
@@ -415,3 +418,44 @@ Actual secret values are stored in Cloudflare Secrets and in a secure offline re
 - **Public key (hex)**: `03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178`
 - **Key ID**: `key_2026_v1`
 - **Algorithm**: Ed25519 (PKCS#8 PEM on disk, hex in Cloudflare Secret)
+
+---
+
+## 12. The Witness's Own Signing Key
+
+Receipts of witness logs (`session_id` begins with `wl1-`) and all batch statements are signed by
+a key used for nothing else. Section 7 is about the other key and does not apply here: this one is
+never replaced, it is handed over by a signed statement. Rules: `keys` in `GET /v1/witness/spec`.
+
+### Making it, once
+1. Actions > "Make the witness signing key (on demand, once)" > run on `main` with `witness-key`.
+   It stores `WITNESS_LOG_PRIVATE_KEY` and `WITNESS_LOG_KEY_ID` and prints the public half. It makes
+   a new version of the live worker with the same code. It refuses if the key exists.
+2. Give the public half and the id to the chirindo release, which pins both.
+3. After the deploy, compare them with `GET https://headlessoracle.com/v1/witness/keys`.
+
+Without the key the worker answers posts of such logs with 503 `witness_key_unconfigured` and makes no
+batch; the watchdog names `watchdog_witness_anchors`. Everything else works.
+
+### The next key, before anybody installs a client
+Make it offline, keep two copies in two places. Its SHA-256 goes to two places that must agree: the
+chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in `wrangler.toml`. That value never changes
+afterwards: each handover carries the pledge for the key after it.
+
+### Changing it: planned, lost or stolen
+1. Offline, make the key that comes after the next one and take its SHA-256.
+2. `npm run wrangler:guarded -- secret put WITNESS_LOG_NEXT_PRIVATE_KEY`: the next key's seed, 64 lowercase hex.
+3. In `wrangler.toml` `[vars]`, then deploy (reason: `planned`, `key_lost` or `key_stolen`):
+   ```toml
+   WITNESS_KEY_CHANGE = '{"from_key_id":"witness_2026_v1","from_key":"<hex>","to_key_id":"witness_2027_v1","to_key":"<hex>","reason":"planned","next_key_sha256":"sha256:<hex>"}'
+   ```
+   For `key_stolen`, first look at the newest batches at `/v1/witness/anchors`: the statement vouches
+   for the whole chain in the store up to the last one.
+4. The batch job does the rest within ten minutes, or later while receipts still wait for a batch
+   (`planned` only). It names the last batch, signs with both keys (`planned`) or the new one, checks
+   the statement as a verifier would and stores it. After `key_lost` and `key_stolen` the old key
+   signs nothing from the deploy on, so logs get 503 until then. If something is wrong nothing changes:
+   the log line `WITNESS_ANCHOR_ERROR` says what, and the watchdog names the change as not made yet.
+5. See the handover at `/v1/witness/keys`. Put it into the chirindo package and the public repository.
+6. Tidy up, in any order: put the new seed into `WITNESS_LOG_PRIVATE_KEY` and its id into
+   `WITNESS_LOG_KEY_ID`, delete `WITNESS_LOG_NEXT_PRIVATE_KEY`, take `WITNESS_KEY_CHANGE` out.

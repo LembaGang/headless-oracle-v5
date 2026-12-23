@@ -10,7 +10,9 @@ import { consistencyHolds } from '../src/rfc6962';
 // and 2.1.2, not made with the worker's own code. Keys are made on each run.
 
 const PATH = '/v1/witness/checkpoints';
-const LOG = 'wl1-test';
+// "wl1-" and 32 bytes in base64url; the tests use fixed ones.
+const logId = (c: string) => `wl1-${c.repeat(42)}A`;
+const LOG = logId('t');
 const enc = new TextEncoder();
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
@@ -69,9 +71,10 @@ async function send(id: Identity, entries: string[], from?: number, x: Extra = {
 }
 async function verifies(receipt: Record<string, string>): Promise<boolean> {
 	const { signature, ...signed } = receipt;
-	const { keys } = await (await call('/v5/keys')).json() as { keys: { key_id: string; public_key: string }[] };
+	const { keys } = await (await call('/v1/witness/keys')).json() as { keys: { key_id: string; public_key: string }[] };
 	return ed.verifyAsync(fromHex(signature), enc.encode(sortedJson(signed)), fromHex(keys.find((k) => k.key_id === receipt.public_key_id)!.public_key));
 }
+const hashOf = async (receipt: Record<string, unknown>) => tag(await sha(enc.encode(sortedJson(receipt))));
 const db = () => env.WITNESS_DB!;
 const rows = async () => (await db().prepare('SELECT count, last_entry_hash, receipt_json FROM witness_checkpoints ORDER BY count, last_entry_hash').all<{ count: number; last_entry_hash: string; receipt_json: string }>()).results;
 // The key's count and the one over all anonymous callers; the others are in witness_limits.spec.ts.
@@ -223,7 +226,7 @@ describe('witness logs: what is refused', () => {
 		const id = await makeIdentity();
 		expect(await send(id, upTo(9), 4)).toMatchObject({ status: 409, body: { error: 'consistency_from_count_mismatch', latest: null } });
 		await send(id, upTo(9));
-		expect((await send(id, upTo(2), undefined, { session: 'wl1-other' })).body.extends_count).toBe('0');
+		expect((await send(id, upTo(2), undefined, { session: logId('o') })).body.extends_count).toBe('0');
 		expect((await send(await makeIdentity(), upTo(2))).body.extends_count).toBe('0');
 	});
 
@@ -240,8 +243,8 @@ describe('witness logs: what is refused', () => {
 			const r = await send(id, upTo(9), undefined, { consistency, sig: 'A'.repeat(86), env: noStore });
 			expect([r.status, r.body.error], JSON.stringify(consistency)).toEqual([400, 'bad_consistency']);
 		}
-		// The longest one passes this check, in a body with the longest session_id.
-		const r = await send(id, upTo(9), undefined, { consistency: { from_count: Number.MAX_SAFE_INTEGER, path: Array(40).fill(h) }, session: LOG.padEnd(128, 'x'), sig: 'A'.repeat(86), env: noStore });
+		// The longest one passes this check. (Until 0.7's ID rule, with a session_id of 128 characters.)
+		const r = await send(id, upTo(9), undefined, { consistency: { from_count: Number.MAX_SAFE_INTEGER, path: Array(40).fill(h) }, sig: 'A'.repeat(86), env: noStore });
 		expect(r.body.error).toBe('bad_signature');
 	});
 
@@ -262,15 +265,16 @@ describe('witness logs: a member named twice', () => {
 	it('is 400 anywhere in the body, whichever value comes last; other sessions are as before', async () => {
 		const id = await makeIdentity();
 		const make = async (session: string) => {
-			const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count: 1, last_entry_hash: tag(await mth(['a "count":9, b'])), ts: '2026-12-22T10:00:00.000Z', kid: id.kid };
+			const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count: 1, last_entry_hash: tag(await mth(['a'])), ts: '2026-12-22T10:00:00.000Z', kid: id.kid };
 			return JSON.stringify({ checkpoint: { ...unsigned, sig: b64u(await ed.signAsync(enc.encode(sortedJson(unsigned)), id.sk)) }, public_key_jwk: { kty: 'OKP', crv: 'Ed25519', x: id.x } });
 		};
 		const post = async (body: string) => { const r = await call(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }); return [r.status, (await r.json() as { error?: string }).error]; };
-		const log = await make('wl1-a \\"count\\": 2');
+		const log = await make(LOG);
 		const twice = (b: string) => [b.replace('"count":1', '"count":2,"count":1'), b.replace('"count":1', '"count":1, "co\\u0075nt" : 1'), b.replace('"kty"', '"kty":"x","kty"'), b.replace('{"checkpoint"', '{"checkpoint":1,"checkpoint"'), b.replace('"session_id"', '"session_id":"gate","session_id"')];
 		for (const b of twice(log)) expect(await post(b), b).toEqual([400, 'bad_request']);
 		expect(await rows()).toHaveLength(0);
-		// Names inside a string value and white space are no second member.
+		// White space is no second member. (A name inside a string value can no longer be tried:
+		// since the ID has one exact shape, no string of a log's body can hold a quote.)
 		expect(await post(log.replace(/([{,])"/g, '$1\n\t "').replace('"count":', '"count" :'))).toEqual([201, undefined]);
 		const other = await make('gate');
 		expect(await post(twice(other)[0])).toEqual([201, undefined]);
@@ -405,6 +409,8 @@ describe('witness logs: two at once', () => {
 		expect(all).toHaveLength(7);
 		// One chain: each extends the one stored before it.
 		expect(all.map((r) => JSON.parse(r.receipt_json).extends_count)).toEqual(['0', ...all.slice(0, -1).map((r) => String(r.count))]);
+		const receipts = all.map((r) => JSON.parse(r.receipt_json));
+		expect(receipts.map((r) => r.extends_receipt_sha256)).toEqual(['', ...await Promise.all(receipts.slice(0, -1).map(hashOf))]);
 		expect(await usage()).toEqual({ [`key:${id.kid}`]: 7, anon: 7 });
 	});
 
@@ -425,6 +431,89 @@ describe('witness logs: two at once', () => {
 	});
 });
 
+describe('witness logs: the receipt before', () => {
+	it('is named by its hash, signed, and always earlier, even when this server\'s clock is behind', async () => {
+		const id = await makeIdentity();
+		const one = (await send(id, upTo(3))).body;
+		const two = (await send(id, upTo(8), 3)).body;
+		expect([one.extends_receipt_sha256, two.extends_receipt_sha256]).toEqual(['', await hashOf(one)]);
+		expect(await verifies({ ...two, extends_receipt_sha256: await hashOf(two) })).toBe(false);
+		// The latest one as another server with a clock two days ahead would have stored it.
+		const ahead = new Date(Date.now() + 2 * 86_400_000).toISOString();
+		await db().prepare('UPDATE witness_checkpoints SET received_at = ?1, receipt_json = json_set(receipt_json, \'$.received_at\', ?1) WHERE count = 8').bind(ahead).run();
+		const stored = JSON.parse((await rows())[1].receipt_json);
+		const three = (await send(id, upTo(9), 8)).body;
+		expect(three).toMatchObject({ received_at: new Date(Date.parse(ahead) + 1).toISOString(), extends_count: '8', extends_receipt_sha256: await hashOf(stored) });
+		expect(await verifies(three)).toBe(true);
+	});
+
+	it('is the one it was stored after, also when another arrives between the reading and the storing', async () => {
+		const id = await makeIdentity();
+		await send(id, upTo(3));
+		// D1 where a second request is answered in full just before the first one's insert.
+		let between: (() => Promise<unknown>) | null = async () => expect((await send(id, upTo(5), 3)).status).toBe(201);
+		const overtaken = { ...testEnv, WITNESS_DB: new Proxy(db(), { get: (t, p) => (p === 'prepare' ? (q: string) => {
+			if (!between || !q.startsWith('INSERT OR IGNORE INTO witness_checkpoints')) return t.prepare(q);
+			return { bind: (...v: unknown[]) => ({ run: async () => { const f = between!; between = null; await f(); return t.prepare(q).bind(...v).run(); } }) };
+		} : (t[p as keyof D1Database] as (...x: unknown[]) => unknown).bind(t)) }) };
+		const r = await send(id, upTo(9), 3, { env: overtaken });
+		expect([r.status, r.body.error, r.body.latest.count]).toEqual([409, 'consistency_from_count_mismatch', '5']);
+		expect(await rows()).toHaveLength(2);
+	});
+});
+
+describe('witness logs: the name', () => {
+	const ID = /^wl1-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+	it('has one spelling; every other "wl<digits>-" is 400 unknown_log_version, whatever else is in the body', async () => {
+		const id = await makeIdentity();
+		const doc = await (await call('/v1/witness/spec')).json() as Record<string, any>;
+		expect(doc.submit.witness_logs.applies_to).toContain(ID.source);
+		// 43 characters that end in each of the 64: 16 name 32 bytes in the one form.
+		const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+		let good = 0;
+		for (const c of alphabet) {
+			const session = `wl1-${'x'.repeat(42)}${c}`;
+			const canonical = b64u(Uint8Array.from(atob(session.slice(4).replace(/-/g, '+').replace(/_/g, '/') + '='), (x) => x.charCodeAt(0))) === session.slice(4);
+			const r = await send(id, upTo(1), undefined, { session });
+			expect([r.status, r.body.error], session).toEqual(canonical ? [201, undefined] : [400, 'unknown_log_version']);
+			if (canonical) good++;
+		}
+		expect(good).toBe(16);
+		const uuid = crypto.randomUUID();
+		for (const session of ['wl1-', `wl1-${uuid}`, 'wl1-test', LOG.slice(0, -1), `${LOG}A`, LOG.replace('t', '+'), LOG.replace('wl1', 'wl2'), LOG.replace('wl1', 'wl01'), 'wl0-x', 'wl12345-', `${LOG}\n`]) {
+			for (const x of [{ session }, { session, consistency: { from_count: 1, path: [] } }, { session, sig: 'x' }]) {
+				const r = await send(id, upTo(1), undefined, x);
+				expect([r.status, r.body.error], JSON.stringify(x)).toEqual([400, 'unknown_log_version']);
+			}
+		}
+		for (const session of ['wl-x', 'wlx1-a', 'Wl1-a', ' wl1-a', 'wl1', 'wl1_a']) expect((await send(id, upTo(1), undefined, { session })).status, session).toBe(201);
+	});
+
+	it('receipts already stored under a refused name stay as they are: listed, in batches, and never added to', async () => {
+		const id = await makeIdentity();
+		const session = `wl1-${crypto.randomUUID()}`;
+		await send(id, upTo(2), undefined, { session: 'gate' });
+		await db().prepare('UPDATE witness_checkpoints SET session_id = ?').bind(session).run();
+		const before = await rows();
+		expect((await send(id, upTo(2), undefined, { session })).body.error).toBe('unknown_log_version');
+		const res = await call(`${PATH}?kid=${id.kid}&session_id=${session}`);
+		expect([res.status, (await res.json() as { receipts: unknown[] }).receipts]).toEqual([200, before.map((r) => JSON.parse(r.receipt_json))]);
+		expect(await rows()).toEqual(before);
+	});
+
+	it('has at most 2^39 entries', async () => {
+		const id = await makeIdentity();
+		const at = async (count: number, session: string) => {
+			const unsigned = { v: 'evidence.action/1', type: 'checkpoint', session_id: session, count, last_entry_hash: tag(await mth(['x'])), ts: '2026-12-22T10:00:00.000Z', kid: id.kid };
+			const r = await call(PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checkpoint: { ...unsigned, sig: b64u(await ed.signAsync(enc.encode(sortedJson(unsigned)), id.sk)) }, public_key_jwk: { kty: 'OKP', crv: 'Ed25519', x: id.x } }) });
+			return [r.status, (await r.json() as { error?: string }).error];
+		};
+		expect(await at(2 ** 39 + 1, LOG)).toEqual([400, 'bad_checkpoint_field']);
+		expect(await at(2 ** 39, LOG)).toEqual([201, undefined]);
+		expect(await at(2 ** 39 + 1, 'gate')).toEqual([201, undefined]);
+	});
+});
+
 describe('witness logs: cost', () => {
 	it('finding the latest and storing the next read a few rows, however long the log', async () => {
 		const id = await makeIdentity();
@@ -435,10 +524,11 @@ describe('witness logs: cost', () => {
 		const read = await db().prepare(latest).bind(id.kid, LOG).all<{ count: number }>();
 		expect(read.results[0].count).toBe(3000);
 		expect(read.meta.rows_read).toBeLessThanOrEqual(2);
-		const values = (n: number, after: number) => [id.kid, LOG, n, 'h', '{}', `sha256:${n}`, 'x', '2026-12-22', 'false', '{}', 'x', null, null, after];
-		const stale = await db().prepare(logInsert).bind(...values(3002, 2999)).run();
+		// CHANGED (0.7): the insert depends on the latest receipt itself, not on its count alone.
+		const values = (n: number, after: string) => [id.kid, LOG, n, 'h', '{}', `sha256:${n}`, 'x', '2026-12-22', 'false', '{}', 'x', null, null, after, 0];
+		const stale = await db().prepare(logInsert).bind(...values(3002, '{ }')).run();
 		expect([stale.meta.changes, stale.meta.rows_written]).toEqual([0, 0]);
-		const next = await db().prepare(logInsert).bind(...values(3001, 3000)).run();
+		const next = await db().prepare(logInsert).bind(...values(3001, '{}')).run();
 		expect([next.meta.changes, next.meta.rows_written]).toEqual([1, 5]);
 		expect(next.meta.rows_read).toBeLessThanOrEqual(6);
 	});
@@ -460,6 +550,9 @@ describe('witness logs: what is served about it', () => {
 		expect(named('422')).toEqual(['consistency_proof_invalid']);
 		expect([...named('409'), ...named('422')]).toEqual(Object.keys(doc.submit.witness_logs.refusals.errors));
 		expect(api.components.schemas.WitnessReceipt.properties.extends_count).toBeTruthy();
+		expect(api.components.schemas.WitnessReceipt.properties.extends_receipt_sha256).toBeTruthy();
 		expect(api.components.schemas.WitnessReceipt.required).not.toContain('extends_count');
+		expect(doc.unknown_fields).toContain('accepts members it does not know');
+		expect(doc.origins.batch_log).toContain('"headlessoracle.com/witness/batches"');
 	});
 });

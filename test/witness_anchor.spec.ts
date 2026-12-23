@@ -195,9 +195,10 @@ interface AnchorList { anchors: { batch: Statement; sha256: string; ots_status: 
 const list = async (after?: number | string): Promise<AnchorList> => (await call(`/v1/witness/anchors${after === undefined ? '' : `?after=${after}`}`)).json();
 const proofHolds = async (p: AnchorProof): Promise<boolean> =>
 	inclusionHolds(await sha(ZERO, enc.encode(jcs(p.receipt))), p.leaf_index, Number(p.batch.receipts), p.path.map((h) => fromHex(h.slice(7))), p.batch.root);
+// CHANGED (0.7): the statements are signed by the witness's own key, not the one of /v5/keys.
 async function pinnedKey(): Promise<Uint8Array> {
-	const keys = await (await call('/v5/keys')).json() as { keys: { key_id: string; public_key: string }[] };
-	return fromHex(keys.keys.find((k) => k.key_id === env.PUBLIC_KEY_ID)!.public_key);
+	const keys = await (await call('/v1/witness/keys')).json() as { keys: { key_id: string; public_key: string }[] };
+	return fromHex(keys.keys.find((k) => k.key_id === env.WITNESS_LOG_KEY_ID)!.public_key);
 }
 async function signatureHolds(o: Record<string, string>): Promise<boolean> {
 	const { signature, ...rest } = o;
@@ -280,9 +281,9 @@ describe('witness anchors: a batch', () => {
 	it('ties real receipts to a signed, chained statement whose hash is what the calendars were given', async () => {
 		const cal = calendars();
 		const receipts: { text: string; receipt: Record<string, string> }[] = [];
-		// The first of a witness log carries a field more (extends_count). The others' hashes
+		// The first of a witness log carries two fields more (extends_count, extends_receipt_sha256). The others' hashes
 		// are made up, so they cannot be shown to extend one another as such a log's must.
-		for (let i = 1; i <= 5; i++) receipts.push(await submit(i === 1 ? 'wl1-anchor-test' : 'anchor-test', i));
+		for (let i = 1; i <= 5; i++) receipts.push(await submit(i === 1 ? `wl1-${'a'.repeat(42)}A` : 'anchor-test', i));
 		const now = Date.now() + MIN;
 		const run = await job(cal.fetchFn, now, testEnv, false);
 		expect(run).toMatchObject({ batch: 1, receipts: 5, lost_race: false, submitted: [1], external_subrequests: 3 });
@@ -297,7 +298,7 @@ describe('witness anchors: a batch', () => {
 		for (const [i, a] of anchors.entries()) {
 			expect(Object.keys(a.batch).sort()).toEqual(['batch', 'created_at', 'previous_batch_sha256', 'public_key_id', 'receipts', 'root', 'signature', 'tree', 'type', 'witness']);
 			expect(Object.values(a.batch).every((v) => typeof v === 'string')).toBe(true);
-			expect(a.batch).toMatchObject({ type: 'witness.anchor/1', witness: 'headlessoracle.com', tree: 'rfc6962-sha256', public_key_id: env.PUBLIC_KEY_ID, receipts: i === 0 ? '5' : '1' });
+			expect(a.batch).toMatchObject({ type: 'witness.anchor/1', witness: 'headlessoracle.com', tree: 'rfc6962-sha256', public_key_id: env.WITNESS_LOG_KEY_ID, receipts: i === 0 ? '5' : '1' });
 			expect(await signatureHolds(a.batch)).toBe(true);
 			expect(await signatureHolds({ ...a.batch, receipts: '99' })).toBe(false);
 			// The served file is the statement's JCS bytes; its hash is the one listed,
@@ -754,7 +755,7 @@ describe('witness anchors: cost', () => {
 
 		const ids = JSON.stringify(Array.from({ length: 100 }, (_, i) => `sha256:${50_001 + i}`));
 		const [anchor, leaves] = await db().batch([
-			db().prepare(sql.insertAnchor).bind(2, '{}', 'sha256:s', 100, '', floor, floor),
+			db().prepare(sql.insertAnchor).bind(2, '{}', 'sha256:s', 100, '', floor, floor, 0),
 			db().prepare(sql.insertLeaves).bind(2, ids),
 		]);
 		console.log(`WITNESS_ANCHOR_WRITE_COST anchor=${anchor.meta.rows_written} leaves=${leaves.meta.rows_written} for 100 receipts`);
@@ -997,6 +998,24 @@ describe('witness anchors: watchdog', () => {
 		await job(calendars().fetchFn, NOW + 3 * HOUR);
 		expect(await anchorStep(NOW + 3 * HOUR + 30 * MIN)).toBeNull();
 		expect(await anchorStep(NOW + 4 * HOUR + MIN)).toContain('has no batch after 2h (newest batch: 4');
+	});
+
+	it('names a receipt that is six hours old while batches are being made, long before the 24 hours promised; one from before batch 1 is under no promise', async () => {
+		await seed([{ n: 1, at: iso(NOW - 40 * 24 * HOUR) }, ...Array.from({ length: 301 }, (_, i) => ({ n: 2 + i, at: iso(NOW - 30 * 24 * HOUR + i) }))]);
+		await job(calendars().fetchFn, NOW);
+		// The backlog from before batch 1 is a month old and still being worked through.
+		expect(await anchorStep(NOW + MIN)).toBeNull();
+		// 301 later ones against 300 a run: one is left each time, and a batch was made just now.
+		await seed(Array.from({ length: 301 }, (_, i) => ({ n: 1000 + i, at: iso(NOW + MIN + i) })));
+		await job(calendars().fetchFn, NOW + 5 * HOUR);
+		expect(await anchorStep(NOW + 5 * HOUR + MIN)).toBeNull();
+		await seed(Array.from({ length: 1 }, () => ({ n: 2000, at: iso(NOW + 6 * HOUR) })));
+		await db().prepare('UPDATE witness_anchors SET created_at = ? WHERE batch = (SELECT MAX(batch) FROM witness_anchors)').bind(iso(NOW + 6 * HOUR)).run();
+		expect(await anchorStep(NOW + 6 * HOUR + 2 * MIN)).toContain('has no batch after 6h, though batches are being made; each is promised one within 24h');
+		await job(calendars().fetchFn, NOW + 6 * HOUR + 3 * MIN);
+		expect(await anchorStep(NOW + 6 * HOUR + 4 * MIN)).toBeNull();
+		const doc = await (await call('/v1/witness/spec')).json() as Record<string, any>;
+		expect(doc.anchors.promise).toContain('within 24 hours of its received_at');
 	});
 
 	it('names a batch whose proof is still open after 48 hours, and one no calendar has taken', async () => {

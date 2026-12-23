@@ -24,6 +24,7 @@ import worker, {
 	x402MintSigningMessage,
 	// keyless trial counts only served receipts (2026-12-18)
 	freeTrialDailyLimit,
+	clearWitnessSchemaCache,
 } from '../src';
 import { MINT_PAYER, newMintSigner, signMint, personalSign } from './mint-payer';
 import { CHIRINDO_NPM_VERSION } from '../src/chirindo-npm-version';
@@ -18678,6 +18679,8 @@ describe('public text surfaces carry no uninterpolated placeholder', () => {
 	// escaped `\${` anywhere, so every occurrence is a conversion that failed.
 	const PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
 
+	// /v1/witness/keys reads its store, and each test has a store of its own.
+	beforeEach(clearWitnessSchemaCache);
 	for (const [label, path, init, expectStatus] of TEXT_SURFACES) {
 		it(`${label} serves no uninterpolated \${...} placeholder`, async () => {
 			const response = await fetchWorker(path, init);
@@ -19371,6 +19374,7 @@ describe('served text surfaces make no regulatory-alignment claim', () => {
 		{ path: '/v1/witness/spec', json: true },
 		{ path: '/v1/witness/keys', json: true },
 	];
+	beforeEach(clearWitnessSchemaCache);
 	for (const { path, json } of SURFACES) {
 		it(`${path} carries no undisclaimed regulatory claim`, async () => {
 			const res = await fetchWorker(path);
