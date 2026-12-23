@@ -779,7 +779,7 @@ describe('witness: GET /v1/witness/spec', () => {
 		const text = await res.text();
 		const doc = JSON.parse(text);
 		expect(doc.submit.checks.map((c: { error: string }) => c.error)).toEqual([
-			'bad_request', 'invalid_key', 'bad_checkpoint_shape', 'bad_checkpoint_field', 'bad_jwk', 'kid_mismatch', 'bad_signature',
+			'bad_request', 'invalid_key', 'bad_checkpoint_shape', 'bad_checkpoint_field', 'bad_consistency', 'bad_jwk', 'kid_mismatch', 'bad_signature',
 		]);
 		expect(doc.receipt.fields).toEqual([
 			'type', 'witness', 'received_at', 'kid', 'session_id', 'count', 'last_entry_hash',

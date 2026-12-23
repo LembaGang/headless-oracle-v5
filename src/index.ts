@@ -4,7 +4,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { createClient } from '@supabase/supabase-js';
 import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, pendingOnly, readBlock, upgradeCheckedProof, parseDetachedFile, bitcoinHeights, type OtsBlock, type OtsUpgradeResult } from './ots';
-import { merkleLeaf, merkleRoot, merklePath } from './rfc6962';
+import { consistencyHolds, merkleLeaf, merkleRoot, merklePath } from './rfc6962';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
 // L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
 import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
@@ -5929,6 +5929,23 @@ const WITNESS_HASH                = /^sha256:[0-9a-f]{64}$/;
 const WITNESS_TS                  = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const WITNESS_AFTER               = /^\d+:sha256:[0-9a-f]{64}$/;
 
+// Witness logs (v0.7): a session_id with this prefix names a plain log whose
+// last_entry_hash is an RFC 6962 root. The witness signs such a checkpoint only when a
+// consistency proof shows that it extends the latest one it signed for that log.
+const WITNESS_LOG_PREFIX          = 'wl1-';
+const WITNESS_CONSISTENCY_MEMBERS = ['from_count', 'path'];
+// Enough for any log of up to 2^39 entries, and it fits WITNESS_MAX_BODY_BYTES with the
+// longest session_id.
+const WITNESS_CONSISTENCY_MAX_PATH = 40;
+const WITNESS_LOG_REFUSALS = {
+	count_behind_latest:             'This witness already signed for more entries of this log.',
+	other_log_at_count:              'This witness already signed another version of this log with the same number of entries.',
+	consistency_proof_required:      'A checkpoint of a witness log needs a proof that it extends the latest one this witness signed (consistency). A chirindo that is too old to send one needs an update.',
+	consistency_from_count_mismatch: 'The proof does not start from the latest checkpoint this witness signed for this log.',
+	consistency_proof_invalid:       'The proof does not show that this log extends the latest one this witness signed.',
+} as const;
+type WitnessLogRefusal = keyof typeof WITNESS_LOG_REFUSALS;
+
 // Receipt batches (v0.7); the job is runWitnessAnchorJob.
 const WITNESS_ANCHOR_TYPE       = 'witness.anchor/1';
 const WITNESS_ANCHOR_PROOF_TYPE = 'witness.anchor-proof/1';
@@ -5984,6 +6001,8 @@ const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
 // high, which errs toward refusing.
 const WITNESS_USAGE_UPSERT_SQL =
 	`INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, 1) ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING n`;
+// Gives back what a witness log's checkpoint counted when another one was stored first.
+const WITNESS_USAGE_RETURN_SQL = `UPDATE witness_usage SET n = n - 1 WHERE day = ? AND pool = ? AND n > 0`;
 
 // One page of a session. The row-value comparison lets the
 // (kid, session_id, count, last_entry_hash) index bound the scan, so a deep
@@ -5993,10 +6012,27 @@ const WITNESS_PAGE_SQL =
 	 WHERE kid = ? AND session_id = ? AND (count, last_entry_hash) > (?, ?)
 	 ORDER BY count, last_entry_hash LIMIT ?`;
 
-// The two queries above, for tests that measure their rows_read. A function,
+// The latest checkpoint of a session: one index row, however long the session is.
+const WITNESS_LATEST_SQL =
+	`SELECT count, last_entry_hash, receipt_json FROM witness_checkpoints
+	 WHERE kid = ? AND session_id = ? ORDER BY count DESC, last_entry_hash DESC LIMIT 1`;
+
+const WITNESS_INSERT_COLUMNS =
+	'kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id, payment_json';
+const WITNESS_INSERT_SQL =
+	`INSERT OR IGNORE INTO witness_checkpoints (${WITNESS_INSERT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+// A witness log's: stored only while the largest count is still the one the proof
+// started from (0: none). One statement, which D1 runs by itself, so that two versions
+// that arrive at once cannot both be stored.
+const WITNESS_LOG_INSERT_SQL =
+	`INSERT OR IGNORE INTO witness_checkpoints (${WITNESS_INSERT_COLUMNS})
+	 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+	 WHERE COALESCE((SELECT MAX(count) FROM witness_checkpoints WHERE kid = ?1 AND session_id = ?2), 0) = ?14`;
+
+// The queries above, for tests that measure their rows_read. A function,
 // not exported constants: the Workers runtime rejects non-function exports.
-export function witnessSql(): { usageUpsert: string; page: string } {
-	return { usageUpsert: WITNESS_USAGE_UPSERT_SQL, page: WITNESS_PAGE_SQL };
+export function witnessSql(): { usageUpsert: string; page: string; latest: string; logInsert: string } {
+	return { usageUpsert: WITNESS_USAGE_UPSERT_SQL, page: WITNESS_PAGE_SQL, latest: WITNESS_LATEST_SQL, logInsert: WITNESS_LOG_INSERT_SQL };
 }
 
 // The receipt's signed fields, in the order /v1/witness/spec lists them.
@@ -6004,6 +6040,8 @@ const WITNESS_RECEIPT_FIELDS = [
 	'type', 'witness', 'received_at', 'kid', 'session_id', 'count', 'last_entry_hash',
 	'checkpoint_ts', 'checkpoint_sha256', 'fork', 'public_key_id',
 ];
+// Signed as well, in a witness log's receipts only.
+const WITNESS_LOG_RECEIPT_FIELDS = ['extends_count'];
 
 let _witnessSchemaEnsuredPromise: Promise<void> | null = null;
 
@@ -6170,8 +6208,35 @@ export function witnessClientKey(raw: string | null): string {
 	return n.slice(0, 4).map((x) => x.toString(16)).join(':') + '::/64';
 }
 
+interface WitnessConsistency { from_count: number; path: string[] }
+
+function isWitnessLog(sessionId: unknown): boolean {
+	return typeof sessionId === 'string' && sessionId.startsWith(WITNESS_LOG_PREFIX);
+}
+
+// The proof as it stands in the body: its shape and size, before anything is hashed,
+// verified or looked up. Null when malformed.
+function readWitnessConsistency(v: unknown): WitnessConsistency | null {
+	if (!isPlainObject(v) || !hasExactlyMembers(v, WITNESS_CONSISTENCY_MEMBERS)) return null;
+	const { from_count, path } = v;
+	if (typeof from_count !== 'number' || !Number.isSafeInteger(from_count) || from_count < 1) return null;
+	if (!Array.isArray(path) || path.length < 1 || path.length > WITNESS_CONSISTENCY_MAX_PATH) return null;
+	return path.every((p) => typeof p === 'string' && WITNESS_HASH.test(p)) ? { from_count, path } : null;
+}
+
+// Why a witness log's new checkpoint gets no receipt, or null when it extends `latest`.
+async function witnessLogRefusal(count: number, lastEntryHash: string, latest: { count: number; last_entry_hash: string } | null, proof: WitnessConsistency | undefined): Promise<WitnessLogRefusal | null> {
+	if (latest === null) return proof === undefined ? null : 'consistency_from_count_mismatch';
+	if (count < latest.count) return 'count_behind_latest';
+	if (count === latest.count) return 'other_log_at_count';
+	if (proof === undefined) return 'consistency_proof_required';
+	if (proof.from_count !== latest.count) return 'consistency_from_count_mismatch';
+	const bytes = (tagged: string) => fromHex(tagged.slice('sha256:'.length));
+	return (await consistencyHolds(latest.count, bytes(latest.last_entry_hash), count, bytes(lastEntryHash), proof.path.map(bytes))) ? null : 'consistency_proof_invalid';
+}
+
 type WitnessCheckResult =
-	| { ok: true; checkpoint: Record<string, unknown>; x: string; count: number }
+	| { ok: true; checkpoint: Record<string, unknown>; x: string; count: number; proof?: WitnessConsistency }
 	| { ok: false; error: string };
 
 // Spec §2 checks 2–6, in order; the first failure is the answer.
@@ -6192,6 +6257,8 @@ async function verifyWitnessSubmission(body: Record<string, unknown>): Promise<W
 	) {
 		return { ok: false, error: 'bad_checkpoint_field' };
 	}
+	const proof = Object.hasOwn(body, 'consistency') ? readWitnessConsistency(body.consistency) : undefined;
+	if (proof === null) return { ok: false, error: 'bad_consistency' };
 
 	const jwk = body.public_key_jwk;
 	if (!isPlainObject(jwk) || !hasExactlyMembers(jwk, WITNESS_JWK_MEMBERS) || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') {
@@ -6218,7 +6285,7 @@ async function verifyWitnessSubmission(body: Record<string, unknown>): Promise<W
 	}
 	if (!valid) return { ok: false, error: 'bad_signature' };
 
-	return { ok: true, checkpoint: cp, x, count };
+	return { ok: true, checkpoint: cp, x, count, proof };
 }
 
 // Machine-readable copy of spec sections 2–4 and 6, served at /v1/witness/spec.
@@ -6228,7 +6295,7 @@ const WITNESS_SPEC_DOC = {
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
-		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge. The request header stays Witness-Spec: 0.6; receipts and every other existing request and response are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries one signed field more, extends_count. The receipts of every other session, and every other existing request and response, are unchanged.',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
@@ -6240,19 +6307,34 @@ const WITNESS_SPEC_DOC = {
 		path:   '/v1/witness/checkpoints',
 		content_type: 'application/json',
 		max_body_bytes: WITNESS_MAX_BODY_BYTES,
-		body: '{ "checkpoint": <SignedCheckpoint>, "public_key_jwk": { "kty":"OKP", "crv":"Ed25519", "x":"<base64url raw 32-byte key>" } }',
+		body: '{ "checkpoint": <SignedCheckpoint>, "public_key_jwk": { "kty":"OKP", "crv":"Ed25519", "x":"<base64url raw 32-byte key>" } }, and for a witness log\'s second and later checkpoints also "consistency": { "from_count": <number>, "path": ["sha256:<hex>", ...] } (see witness_logs)',
 		checkpoint: '{ v, type:"checkpoint", session_id, count, last_entry_hash, ts, kid, sig }: Ed25519 over the RFC 8785 (JCS) bytes of the checkpoint without sig; sig is base64url without padding (64 bytes, 86 chars), never hex; kid is the bare RFC 7638 thumbprint of the Ed25519 public key. The legacy "ed25519/..." kid scheme is not accepted.',
 		checks: [
-			{ order: 1, error: 'bad_request', rule: 'Content-Type starts with application/json, and the body (read as bytes) is at most 4096 bytes and is a JSON object with exactly the members checkpoint and public_key_jwk.' },
+			{ order: 1, error: 'bad_request', rule: 'Content-Type starts with application/json, and the body (read as bytes) is at most 4096 bytes and is a JSON object with exactly the members checkpoint and public_key_jwk. Only when checkpoint.session_id begins with "wl1-" may it also have the member consistency.' },
 			{ order: 1.5, error: 'invalid_key', rule: 'Only when an Authorization header is sent (see accounts): it matches ^Bearer ho_live_[0-9a-f]{64}$ and names an active Evidence plan key. Failures: 401 invalid_key (malformed or unknown key), 402 payment_required (the key is not active), 403 witness_plan_required (the key is not an Evidence plan key), 503 witness_unavailable (the key store could not answer). Without the header this check is skipped.' },
 			{ order: 2, error: 'bad_checkpoint_shape', rule: 'checkpoint is an object with exactly the members v, type, session_id, count, last_entry_hash, ts, kid, sig.' },
 			{ order: 3, error: 'bad_checkpoint_field', rule: 'v === "evidence.action/1" and type === "checkpoint"; count is a JSON number with Number.isSafeInteger(count) && count >= 1; last_entry_hash matches ^sha256:[0-9a-f]{64}$; ts matches ^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$ and Date.parse(ts) is finite; session_id is a string of 1 to 128 chars; kid matches ^[A-Za-z0-9_-]{43}$; sig matches ^[A-Za-z0-9_-]{86}$.' },
+			{ order: 3.5, error: 'bad_consistency', rule: `Only when consistency is sent: it is an object with exactly the members from_count (a safe integer of at least 1) and path (an array of 1 to ${WITNESS_CONSISTENCY_MAX_PATH} strings that match ^sha256:[0-9a-f]{64}$).` },
 			{ order: 4, error: 'bad_jwk', rule: 'public_key_jwk is an object with exactly the members kty, crv and x (any other member is rejected), kty is "OKP", crv is "Ed25519", and x matches ^[A-Za-z0-9_-]{43}$, decodes to 32 bytes and re-encodes to the same string.' },
 			{ order: 5, error: 'kid_mismatch', rule: 'base64url-nopad(SHA-256(UTF-8 of {"crv":"Ed25519","kty":"OKP","x":"<x>"})) equals checkpoint.kid.' },
 			{ order: 6, error: 'bad_signature', rule: 'Strict RFC 8032 Ed25519 verification of the 64 bytes obtained by base64url-decoding checkpoint.sig (not hex), over the UTF-8 JCS bytes of the checkpoint without sig. For this flat object JCS equals JSON.stringify with keys sorted and no whitespace.' },
 		],
-		check_failure: 'Checks run in order and fail closed on the first failure: 400 for every check except the key check (order 1.5), whose codes its rule lists. The body\'s error member is the code; other members may be present. Every 4xx carries docs, a link to this spec.',
-		last_entry_hash_meaning: 'last_entry_hash is opaque to the witness: it checks the format and never what the hash was made from. The writer\'s rule decides that. A session_id that begins with "wl1-" says the writer used the witness-log/1 rule: the hash is the RFC 6962 (SHA-256) tree root over the first count entries of a plain log. The witness does not check that the rule was followed.',
+		check_failure: 'Checks run in order and fail closed on the first failure: 400 for every check except the key check (order 1.5), whose codes its rule lists. A witness log\'s checkpoint that passes them must also extend the latest one (409, see witness_logs). The body\'s error member is the code; other members may be present. Every 4xx carries docs, a link to this spec.',
+		last_entry_hash_meaning: 'last_entry_hash is opaque to the witness: it checks the format and never what the hash was made from. The writer\'s rule decides that. A session_id that begins with "wl1-" says the writer used the witness-log/1 rule: the hash is the RFC 6962 (SHA-256) tree root over the first count entries of a plain log. For those sessions alone the witness also checks that each new hash extends the one before (see witness_logs). It never sees the entries, so it cannot check that they are what the log says.',
+		witness_logs: {
+			applies_to: 'Every checkpoint whose session_id begins with "wl1-". No other session is affected.',
+			rule: 'The witness signs a new checkpoint of a log only if it extends the latest one it signed for that (kid, session_id). The first needs no proof. Each later one carries consistency beside the signed checkpoint: from_count is the count of the latest one, and path is the RFC 6962 section 2.1.2 consistency proof from there to count, verified as RFC 9162 section 2.1.4.2 sets out against the stored hash and last_entry_hash. The proof holds hashes only, never entries, and is not signed or stored.',
+			receipt: 'The receipt then carries one more signed field, extends_count: the count the checkpoint was shown to extend, as a decimal string, "0" for a log\'s first. fork is always "false". A receipt of a witness log without extends_count was signed before this rule and says nothing about it.',
+			refusals: {
+				status: 409,
+				body:   '{ "error", "message", "latest": <the latest receipt of the log, or null when there is none>, "docs" }. Nothing is stored, no receipt is signed for the checkpoint, no x402 payment is settled for it, and it counts against no allowance.',
+				errors: WITNESS_LOG_REFUSALS,
+			},
+			recovery: 'Verify latest and compare it with your own log. If it fits, an answer was lost or another process of yours was faster: keep that receipt and send a proof from its count. If it does not fit, two versions of the log are being written, or the key was used elsewhere: stop.',
+			repeat:   'A repeat of any stored checkpoint, not only the latest, is answered 200 with its stored receipt, with or without consistency.',
+			shows:    'To whoever trusts this witness, all receipts of a log that carry extends_count are of one history: none was signed for a version that drops, changes or reorders entries signed for before.',
+			does_not_show: 'That the witness itself did not sign two versions. Somebody who holds the whole log can compare it with every receipt that GET /v1/witness/checkpoints lists, and with those they kept.',
+		},
 		identity: 'A checkpoint\'s identity is (kid, session_id, count, last_entry_hash); ts and sig are not part of it.',
 		responses: {
 			'201': 'A new checkpoint was stored; the body is its new receipt.',
@@ -6261,6 +6343,7 @@ const WITNESS_SPEC_DOC = {
 			'401': '{ "error": "invalid_key" }: an Authorization header was sent and is malformed or names no key.',
 			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the log key\'s free allowance is used up, the safety limit is reached (see daily_cap), or the payment sent was not accepted.',
 			'403': '{ "error": "witness_plan_required" }: the key is not an Evidence plan key.',
+			'409': 'Only for a witness log: the checkpoint does not extend the latest one signed for it, or no proof of that was sent (see witness_logs).',
 			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After set to the seconds until 00:00 UTC: with no Authorization header, the log key (kid) has used its free allowance (see daily_cap); with one, the account has used its quota (see accounts).',
 			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the safety limit over all anonymous callers is reached (see daily_cap). When that limit is the reason, the body also carries upgrade (see upgrade). No receipt is ever returned for a checkpoint that was not stored.',
 		},
@@ -6274,7 +6357,7 @@ const WITNESS_SPEC_DOC = {
 				'With no payment and the log key\'s free allowance used up, or the safety limit reached: 402 payment_required carrying the x402 challenge (body x402Version 1 with accepts; headers Payment-Required for x402 v2 and X-Payment-Amount), plus upgrade, in place of the 429 or the 503.',
 			],
 			repeat: 'A repeat POST of an already-stored checkpoint returns 200 with the stored receipt before any payment is verified, so it is never charged.',
-			payment_member: 'A 201 or 200 for a paid checkpoint, answered to a request that sent Witness-Spec: 0.6, carries an unsigned member payment beside the receipt fields: { resource, amount_units, amount_usdc, network, transaction, path ("cdp_facilitator" or "direct_onchain"), settlement ("settled", "failed" or "pending"), checkpoint_id, settlement_error? }. Deprecated since 0.6.1 in favour of payment_attestation, which is signed; kept for this version as a convenience. It is not one of receipt.fields and is not signed: verify over receipt.fields only. Free and keyed checkpoints, and any response to a request without the 0.6 header, carry no payment member. GET /v1/witness/checkpoints lists receipts without it.',
+			payment_member: 'A 201 or 200 for a paid checkpoint, answered to a request that sent Witness-Spec: 0.6, carries an unsigned member payment beside the receipt fields: { resource, amount_units, amount_usdc, network, transaction, path ("cdp_facilitator" or "direct_onchain"), settlement ("settled", "failed" or "pending"), checkpoint_id, settlement_error? }. Deprecated since 0.6.1 in favour of payment_attestation, which is signed; kept for this version as a convenience. It is not one of receipt.fields and is not signed: verify over receipt.fields only (and extends_count, in a witness log\'s receipt). Free and keyed checkpoints, and any response to a request without the 0.6 header, carry no payment member. GET /v1/witness/checkpoints lists receipts without it.',
 			attestation: {
 				what:  'A paid checkpoint whose settlement outcome is known gets a second signed object, the payment attestation: the witness\'s statement that this payment, with this outcome, was taken for the checkpoint whose receipt hashes to receipt_sha256. It is separate from the receipt; the receipt\'s bytes are unchanged.',
 				where: 'In the 201 or 200 to a 0.6 paid request, as the member payment_attestation beside the receipt fields; and at GET /v1/witness/checkpoints/{checkpoint_id}/payment (public, no auth): 200 { checkpoint_id, settlement, attestation }; 202 { checkpoint_id, settlement: "pending", attestation: null } with Retry-After while settlement is unresolved; 404 no_payment for an id with no paid checkpoint (every free or keyed checkpoint); 400 bad_request for an id that is not 64 lowercase hex.',
@@ -6303,7 +6386,7 @@ const WITNESS_SPEC_DOC = {
 			checks: 'The checks above run first: a request that fails one is refused with its 4xx and no payment is verified.',
 		},
 		upgrade: 'Sent with 429 quota_exceeded, and with 503 witness_unavailable when the safety limit over all anonymous callers is reached: { plans: [{ plan, name, amount_usd, currency, billing, checkpoints_per_utc_day }] for custody_90d and custody_1y, checkout: { method, url, headers, body, then }, pricing }. checkout is the exact request that starts a purchase; nothing is bought without a person paying at the returned url.',
-		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag.',
+		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag. In a witness log a second hash at a count is refused instead (see witness_logs).',
 		append_only: 'Rows are never deleted, and no checkpoint or receipt field is ever updated. The one exception is a paid row\'s unsigned payment record, written once more when its settlement finishes (from "pending" to "settled" or "failed").',
 		rate_limit: `Best effort (counted per Cloudflare location, so it can over-admit): about 60 requests per minute per client address, applied separately to POST and to GET of checkpoints, taken from CF-Connecting-IP only (not X-Original-IP): an IPv4 address as is, an IPv6 address by its /64 prefix. A request without CF-Connecting-IP is counted under the single key "none". Requests with an Authorization header are limited instead at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address (counted before the body is read) and about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per account (after the key is checked), and carry X-RateLimit-Limit: ${WITNESS_ACCT_RATE_LIMIT_PER_MIN}. Fails open on a limiter error.`,
 		daily_cap: `Free use is counted per log key: with no Authorization header, each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. After that, an anonymous POST under that kid that would store a new row returns 429 quota_exceeded until 00:00 UTC, with Retry-After and upgrade, and is not counted towards the safety limit. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). Once it is reached, an anonymous POST that would store a new row returns 503 witness_unavailable until 00:00 UTC, with upgrade, even if its kid has allowance left. Under the paid lane both answers are the 402 challenge instead (see paid_lane). Both limits are best effort: concurrent requests can exceed them slightly. Both count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota instead (see accounts), and a paid checkpoint counts against neither.`,
@@ -6340,6 +6423,7 @@ const WITNESS_SPEC_DOC = {
 	receipt: {
 		type:   WITNESS_RECEIPT_TYPE,
 		fields: WITNESS_RECEIPT_FIELDS,
+		witness_log_fields: WITNESS_LOG_RECEIPT_FIELDS,
 		field_notes: {
 			type:              '"witness.checkpoint/1"; distinguishes this receipt from market-state receipts.',
 			witness:           '"headlessoracle.com"',
@@ -6352,6 +6436,7 @@ const WITNESS_SPEC_DOC = {
 			checkpoint_sha256: 'sha256:<lowercase hex SHA-256 over the UTF-8 JCS bytes of the full signed checkpoint, sig included>',
 			fork:              '"true" or "false", set on a best-effort basis at issue time. It is not the detection mechanism; comparing receipts is.',
 			public_key_id:     'The id of the Headless Oracle signing key, currently key_2026_v1.',
+			extends_count:     'Only in receipts whose session_id begins with "wl1-", and signed like the rest: how many entries the log\'s latest receipt covered when this checkpoint was shown to extend it, as a decimal string; "0" for the log\'s first (see submit.witness_logs).',
 			signature:         'Lowercase hex, 128 chars.',
 		},
 		all_values_are_strings: true,
@@ -7646,7 +7731,10 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	} catch {
 		return reply({ error: 'bad_request' }, 400);
 	}
-	if (!isPlainObject(body) || !hasExactlyMembers(body, ['checkpoint', 'public_key_jwk'])) {
+	if (!isPlainObject(body)) return reply({ error: 'bad_request' }, 400);
+	// Only a witness log's checkpoint may carry a consistency proof beside it.
+	const withProof = isPlainObject(body.checkpoint) && isWitnessLog(body.checkpoint.session_id) && Object.hasOwn(body, 'consistency');
+	if (!hasExactlyMembers(body, withProof ? ['checkpoint', 'consistency', 'public_key_jwk'] : ['checkpoint', 'public_key_jwk'])) {
 		return reply({ error: 'bad_request' }, 400);
 	}
 
@@ -7701,6 +7789,10 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const { attestation, ...unsigned } = payment;
 		return attestation ? { ...receipt, payment: unsigned, payment_attestation: attestation } : { ...receipt, payment: unsigned };
 	};
+	const isLog = isWitnessLog(sessionId);
+	const latestRow = () => db.prepare(WITNESS_LATEST_SQL).bind(kid, sessionId).first<{ count: number; last_entry_hash: string; receipt_json: string }>();
+	const refuseLog = (error: WitnessLogRefusal, latest: { receipt_json: string } | null) =>
+		reply({ error, message: WITNESS_LOG_REFUSALS[error], latest: latest ? JSON.parse(latest.receipt_json) : null }, 409);
 	const identity = `${kid}|${sessionId}|${checked.count}|${lastEntryHash}`;
 	const checkpointId = await witnessCheckpointId(kid, sessionId, String(checked.count), lastEntryHash);
 	// Set once a payment that is already settled (on chain) is accepted, and
@@ -7714,6 +7806,15 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		// A repeat is answered before any counting: only new rows count.
 		const existing = await storedRow();
 		if (existing) return reply(withPayment(existing.receipt, existing.payment), 200);
+
+		// A witness log must extend its latest signed state. Before any payment, counting
+		// or signing, so a refusal costs its sender nothing.
+		const latest = isLog ? await latestRow() : null;
+		if (isLog) {
+			const refusal = await witnessLogRefusal(checked.count, lastEntryHash, latest, checked.proof);
+			if (refusal) return refuseLog(refusal, latest);
+		}
+		const extendsCount = latest?.count ?? 0;
 
 		// B-445 T2: a paid checkpoint never touches a pool, and no settled payment
 		// is left without a record. The facilitator path is verified, then the
@@ -7823,7 +7924,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			}
 		}
 
-		const sibling = await db.prepare(
+		const sibling = isLog ? null : await db.prepare(
 			`SELECT 1 AS one FROM witness_checkpoints WHERE kid = ? AND session_id = ? AND count = ? AND last_entry_hash != ? LIMIT 1`,
 		).bind(kid, sessionId, checked.count, lastEntryHash).first<{ one: number }>();
 
@@ -7840,6 +7941,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			checkpoint_sha256: `sha256:${await sha256Hex(checkpointJcs)}`,
 			fork:              sibling ? 'true' : 'false',
 			public_key_id:     env.PUBLIC_KEY_ID,
+			...(isLog ? { extends_count: String(extendsCount) } : {}),
 		};
 		receipt.signature = await signPayload(receipt, env.ED25519_PRIVATE_KEY);
 		const receiptJson = JSON.stringify(receipt);
@@ -7847,24 +7949,31 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		// with the row.
 		if (payment && payment.settlement === 'settled') payment = await withAttestation(env, receipt, payment);
 
-		const ins = await db.prepare(
-			`INSERT OR IGNORE INTO witness_checkpoints
-			 (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id, payment_json)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		).bind(
+		const ins = await db.prepare(isLog ? WITNESS_LOG_INSERT_SQL : WITNESS_INSERT_SQL).bind(
 			kid, sessionId, checked.count, lastEntryHash, checkpointJcs, receipt.checkpoint_sha256,
 			checked.x, receipt.received_at, receipt.fork, receiptJson, new Date().toISOString(), account ? account.id : null,
 			payment ? JSON.stringify(payment) : null,
+			...(isLog ? [extendsCount] : []),
 		).run();
 		if ((ins.meta?.changes ?? 0) !== 1) {
-			// Lost a race with an identical submission: answer with the row that
-			// won. A deferred payment is never settled for a row this request did
+			// Lost a race with an identical submission (for a witness log, perhaps with
+			// another checkpoint of it): answer with the row that won. A deferred payment is never settled for a row this request did
 			// not store; an on-chain one is recorded as unstored, since the row
 			// that exists is the winner's, not this payment's.
 			const winner = await storedRow();
 			if (unstoredPayment) await recordUnstoredPayment(env, identity, unstoredPayment, 'lost_race');
 			unstoredPayment = null;
+			if (isLog && payment === null) {
+				// Nothing was stored for this request, so it uses up no allowance.
+				for (const c of counters) await db.prepare(WITNESS_USAGE_RETURN_SQL).bind(day, c.pool).run();
+			}
 			if (winner) return reply(withPayment(winner.receipt, winner.payment), 200);
+			if (isLog) {
+				// Another checkpoint of this log was stored in between, and the proof was
+				// for the one before it.
+				const held = await latestRow();
+				return refuseLog((await witnessLogRefusal(checked.count, lastEntryHash, held, checked.proof)) ?? 'consistency_from_count_mismatch', held);
+			}
 			return unavailable();
 		}
 		unstoredPayment = null;
@@ -12765,6 +12874,7 @@ const OPENAPI_SPEC = {
 					checkpoint_sha256: { type: 'string', description: 'sha256:<hex> over the JCS bytes of the full signed checkpoint, sig included.' },
 					fork:              { type: 'string', enum: ['true', 'false'], description: 'Best effort at issue time; detect forks by comparing receipts.' },
 					public_key_id:     { type: 'string' },
+					extends_count:     { type: 'string', pattern: '^(0|[1-9][0-9]*)$', description: 'Only in a witness log\'s receipts (session_id begins with "wl1-"), and signed: the count of the log\'s latest receipt when this checkpoint was shown to extend it; "0" for the first.' },
 					signature:         { type: 'string', description: 'Lowercase hex, 128 chars.' },
 				},
 			},
@@ -12903,7 +13013,8 @@ const OPENAPI_SPEC = {
 				summary:     'Submit a signed chain checkpoint to the witness',
 				description: 'Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ' +
 					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key or that the records are true. ' +
-					'Checks run in order and fail closed with 400 on the first failure: bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_jwk, kid_mismatch, bad_signature. ' +
+					'Checks run in order and fail closed with 400 on the first failure: bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch, bad_signature. ' +
+					'A witness log\'s checkpoint (session_id begins with "wl1-") gets a receipt only if it extends the latest one signed for that log: every one after the first carries consistency, an RFC 6962 consistency proof from the latest count. Otherwise 409 with the latest receipt. ' +
 					'checkpoint.sig is base64url without padding (86 chars), never hex. A checkpoint\'s identity is (kid, session_id, count, last_entry_hash): a new identity returns 201, a stored one returns 200 with the stored receipt. ' +
 					`About 60 requests per minute per client address, counted per Cloudflare location. With no Authorization header, ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key (kid) per UTC day, then 429 quota_exceeded, and a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together, then 503; both best effort. ` +
 					`Optional Authorization: Bearer <Evidence plan key> counts against the key's own quota instead (up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} or ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day) and is limited at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address and per account. Full contract and honest limits: GET /v1/witness/spec.`,
@@ -12940,16 +13051,36 @@ const OPENAPI_SPEC = {
 									x:   { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
 								},
 							},
+							consistency: {
+								type: 'object',
+								description: 'Only for a witness log (session_id begins with "wl1-"), required from its second checkpoint on: the RFC 6962 consistency proof that this checkpoint extends the latest one the witness signed for the log. Not signed.',
+								required: ['from_count', 'path'],
+								additionalProperties: false,
+								properties: {
+									from_count: { type: 'integer', minimum: 1, description: 'The count of the latest checkpoint the witness signed for this log.' },
+									path:       { type: 'array', minItems: 1, maxItems: WITNESS_CONSISTENCY_MAX_PATH, items: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' } },
+								},
+							},
 						},
 					} } },
 				},
 				responses: {
 					'201': { description: 'Checkpoint stored; the new witness receipt', content: { 'application/json': { schema: { '$ref': '#/components/schemas/WitnessReceipt' } } } },
 					'200': { description: 'Identity already stored; the stored witness receipt', content: { 'application/json': { schema: { '$ref': '#/components/schemas/WitnessReceipt' } } } },
-					'400': { description: 'A check failed; error is bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_jwk, kid_mismatch or bad_signature', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'400': { description: 'A check failed; error is bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch or bad_signature', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'401': { description: 'invalid_key: the Authorization header is malformed or names no key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'402': { description: 'payment_required: the key is not active', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'403': { description: 'witness_plan_required: the key is not an Evidence plan key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'409': { description: 'Only for a witness log: this checkpoint does not extend the latest one signed for it, or no proof of that was sent. Nothing is stored or counted.', content: { 'application/json': { schema: {
+						type: 'object',
+						required: ['error', 'message', 'latest'],
+						properties: {
+							error:   { type: 'string', enum: Object.keys(WITNESS_LOG_REFUSALS) },
+							message: { type: 'string' },
+							latest:  { description: 'The latest receipt of the log, or null when there is none.', oneOf: [{ '$ref': '#/components/schemas/WitnessReceipt' }, { type: 'null' }] },
+							docs:    { type: 'string' },
+						},
+					} } } },
 					'429': { description: 'RATE_LIMITED, or quota_exceeded: a log key over its free daily allowance, or an account over its daily quota; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the safety limit over all anonymous callers is reached; no receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},

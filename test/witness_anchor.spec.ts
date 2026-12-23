@@ -280,11 +280,13 @@ describe('witness anchors: a batch', () => {
 	it('ties real receipts to a signed, chained statement whose hash is what the calendars were given', async () => {
 		const cal = calendars();
 		const receipts: { text: string; receipt: Record<string, string> }[] = [];
-		for (let i = 1; i <= 5; i++) receipts.push(await submit('wl1-anchor-test', i));
+		// The first of a witness log carries a field more (extends_count). The others' hashes
+		// are made up, so they cannot be shown to extend one another as such a log's must.
+		for (let i = 1; i <= 5; i++) receipts.push(await submit(i === 1 ? 'wl1-anchor-test' : 'anchor-test', i));
 		const now = Date.now() + MIN;
 		const run = await job(cal.fetchFn, now, testEnv, false);
 		expect(run).toMatchObject({ batch: 1, receipts: 5, lost_race: false, submitted: [1], external_subrequests: 3 });
-		receipts.push(await submit('wl1-anchor-test', 6));
+		receipts.push(await submit('anchor-test', 6));
 		await job(cal.fetchFn, now + 10 * MIN, testEnv, false);
 
 		const { anchors, next_after } = await list();

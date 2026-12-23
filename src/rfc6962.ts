@@ -1,5 +1,5 @@
 // RFC 6962 section 2.1 Merkle tree over SHA-256, for the witness's anchor
-// batches: leaf = SHA-256(0x00 || bytes), node = SHA-256(0x01 || left || right).
+// batches, and the check that a witness log extends an earlier state: leaf = SHA-256(0x00 || bytes), node = SHA-256(0x01 || left || right).
 // Built level by level: a last node without a sibling moves up unchanged, which
 // gives the same tree as the RFC's split at the largest power of two below n.
 // No Worker-specific imports, so Node can run this file directly.
@@ -45,4 +45,53 @@ export function merklePath(leaves: Uint8Array[], index: number): Uint8Array[] {
 		i >>= 1;
 	}
 	return path;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+// WebCrypto, not noble: this runs inside a checkpoint POST, often the first of an
+// isolate. Measured in workerd for a log of 1,000,000 entries (21 nodes): about 1 ms for
+// the first proof of an isolate, where noble took 5.5, and 0.2 ms for the later ones.
+async function node(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
+	const b = new Uint8Array(65);
+	b[0] = 1;
+	b.set(left, 1);
+	b.set(right, 33);
+	return new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+}
+
+// RFC 9162 section 2.1.4.2: whether `path` shows that the tree of `from` leaves with
+// root `fromRoot` is the beginning of the tree of `size` leaves with root `root`. At
+// most two hashes per path node. Divisions, not shifts: sizes go beyond 32 bits.
+export async function consistencyHolds(from: number, fromRoot: Uint8Array, size: number, root: Uint8Array, path: Uint8Array[]): Promise<boolean> {
+	if (!Number.isSafeInteger(from) || !Number.isSafeInteger(size) || from < 1 || from >= size) return false;
+	let fn = from - 1;
+	let sn = size - 1;
+	while (fn % 2 === 1) {
+		fn = (fn - 1) / 2;
+		sn = Math.floor(sn / 2);
+	}
+	// Only a power of two ends here at 0: its root is itself a node of the larger tree.
+	const nodes = fn === 0 ? [fromRoot, ...path] : path;
+	if (nodes.length === 0) return false;
+	let fr = nodes[0];
+	let sr = nodes[0];
+	for (const c of nodes.slice(1)) {
+		if (sn === 0) return false;
+		if (fn % 2 === 1 || fn === sn) {
+			fr = await node(c, fr);
+			sr = await node(c, sr);
+			while (fn % 2 === 0 && fn !== 0) {
+				fn /= 2;
+				sn = Math.floor(sn / 2);
+			}
+		} else {
+			sr = await node(sr, c);
+		}
+		fn = Math.floor(fn / 2);
+		sn = Math.floor(sn / 2);
+	}
+	return sn === 0 && sameBytes(fr, fromRoot) && sameBytes(sr, root);
 }
