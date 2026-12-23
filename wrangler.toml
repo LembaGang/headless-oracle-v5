@@ -73,7 +73,7 @@ LAUNCH_DATE = "2026-03-10T08:00:00Z"
 # same name here would delete them at the next deploy.
 WITNESS_FIRST_PLEDGE_SHA256 = ""
 # Auto-updated by scripts/sync-test-count.sh after test runs.
-TEST_COUNT = "2588"
+TEST_COUNT = "2608"
 # Nasdaq Trader RSS is the CONSOLIDATED US halt feed: it carries NASDAQ-,
 # NYSE-, NYSE American-, NYSE Arca-listed halts, distinguished by the
 # <ndaq:Market> element on each <item>. Free, no auth, no API key.

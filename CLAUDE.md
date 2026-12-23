@@ -98,9 +98,9 @@ here is carried forward from an earlier stamp unverified.
   (`witnessLogRefusal`, conditional insert, 409 with `latest`, 422 for a wrong proof; signed
   `extends_count` and `extends_receipt_sha256`); so its full pages never change and are served from `caches.default`, last
   page `no-store`. **Never cache another session's page, never insert into a `wl1-` log by any
-  other statement, never re-sign a receipt.** Free use has five UTC-day limits, all served from
-  constants: per log key 600, per address 1,200 and 30 new keys (429 `quota_exceeded` +
-  `limit`), new keys together 2,500 (429), everybody 5,000 (503). One statement
+  other statement, never re-sign a receipt.** Free use has UTC-day limits from constants: per
+  log key 600, address 1,200 and 30 new keys, IPv6 /56 1,500, /48 1,800 and 60 (429 +
+  `limit`), new keys together 2,500, all of the last 7 days 3,500, everybody 5,000 (503). One statement
   (`WITNESS_COUNT_FREE_SQL`) counts in all or none; addresses only as a daily keyed hash; HO's
   own record counts in `ho-record`. Alarm `watchdog_witness_store` (size, rows read; figures in
   the mail, not on /record). `wl1-` receipts and batch statements are signed by the witness's own
@@ -108,8 +108,8 @@ here is carried forward from an earlier stamp unverified.
   no batch); a change is a handover the batch job makes (`changeWitnessKey`, table
   `witness_handovers`, runbook section 12). **Never sign anything else with that key, never replace
   its secret, never put a `WITNESS_LOG_*` name in `[vars]` (that deletes the secret).** The two lists
-  read at most 400,000 rows a day per address (`WITNESS_ADDRESS_ROWS_READ`); `latest=1` reads one. Steps before the deploy:
-  CHANGELOG. Suite 2463 -> 2588.
+  read at most 400,000 rows a day per IPv4 or /48 (`WITNESS_ADDRESS_ROWS_READ`); `latest=1` reads one. Steps before the deploy:
+  CHANGELOG. Suite 2463 -> 2608.
 - **2026-12-21: L-04b, billing holds read from Actions job details** (`5290df0`, PR #58,
   fast-forward). deploy.yml run 50788009651, dispatched on Michael's word "Merge and deploy #58":
   live **`8f15ea13-1677-41cd-939d-b3a9ae4ace23`**, replacing `3883297a`; suite 2463, all three live
@@ -194,7 +194,7 @@ here is carried forward from an earlier stamp unverified.
   witness rate-limit constants are mirrored in `wrangler.toml`: change both.
 - **2026-10-02 (A2A claims removed) and 2026-10-01 (agent readiness)**: moved verbatim to
   `docs/history/claude-md-moved-2026-10-05.md` on 2026-10-05 (memory-size gate).
-- **Tests**: 2588 main suite as of 2026-12-23 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
+- **Tests**: 2608 main suite as of 2026-12-23 (authoritative — `wrangler.toml` `TEST_COUNT`, kept in
   step by `scripts/vitest-count.sh`) + 11 smoke + 24 SDK + 26 LangGraph + 17
   ai-hedge-fund. Earlier steps (1264 → 1369, 2026-09-07 to 09-24) are in the commit
   subjects; each count was read from `npm run test:sync-count` and the hook.

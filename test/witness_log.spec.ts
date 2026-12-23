@@ -1,5 +1,5 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as ed from '@noble/ed25519';
 import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, witnessSql } from '../src';
 import { consistencyHolds } from '../src/rfc6962';
@@ -485,6 +485,59 @@ describe('witness logs: two at once', () => {
 		expect(got.map((r) => r.status).sort()).toEqual([201, 409, 409]);
 		expect(await rows()).toHaveLength(1);
 	});
+});
+
+// The rule on which everything rests holds for whoever pays, too.
+describe('witness logs: one history for paying customers', () => {
+	const account = async () => {
+		const raw = `ho_live_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+		await env.ORACLE_API_KEYS.put(hex(await sha(enc.encode(raw))), JSON.stringify({ plan: 'evidence_starter', status: 'active' }));
+		return { headers: { Authorization: `Bearer ${raw}` } };
+	};
+	// One x402 payment, and a facilitator that accepts every one and counts its settlements.
+	const payment = () => {
+		const settled = { n: 0 };
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+			const url = String(input instanceof Request ? input.url : input);
+			if (!url.includes('cdp.coinbase.com')) return new Response('{}', { status: 503 });
+			if (url.includes('/settle')) settled.n++;
+			return Response.json(url.includes('/verify') ? { isValid: true } : { success: true, txHash: `0x${'b5'.repeat(32)}` });
+		});
+		return { settled, headers: { 'Witness-Spec': '0.6', 'X-Payment': btoa(JSON.stringify({ x402Version: 1, scheme: 'exact', network: 'base', payload: { signature: '0x1' } })) } };
+	};
+	afterEach(() => vi.restoreAllMocks());
+
+	for (const [who, prepare, code] of [['an Evidence key', account, 409], ['an x402 payment', async () => payment(), 409]] as const) {
+		it(`${who} gets no receipt for a fork, a rollback or a wrong proof`, async () => {
+			const [id, x] = [await makeIdentity(), await prepare()];
+			expect((await send(id, upTo(5), undefined, x)).status).toBe(201);
+			const before = await rows();
+			for (const [entries, from, error] of [[upTo(5, { 2: 'x' }), undefined, 'other_log_at_count'], [upTo(4), undefined, 'count_behind_latest'], [upTo(8), undefined, 'consistency_proof_required'], [upTo(8, { 2: 'x' }), 5, 'consistency_proof_invalid']] as const) {
+				const r = await send(id, entries, from, x);
+				expect([r.status, r.body.error, r.body.latest?.count]).toEqual([error === 'consistency_proof_invalid' ? 422 : code, error, '5']);
+			}
+			expect(await rows()).toEqual(before);
+			expect((await send(id, upTo(8), 5, x)).status).toBe(201);
+			if ('settled' in x) expect(x.settled.n).toBe(2);
+		});
+
+		it(`${who}: of several versions that arrive at once one is stored, the first ones too`, async () => {
+			const x = await prepare();
+			for (const [base, from] of [[3, 3], [0, undefined]] as const) {
+				const id = await makeIdentity();
+				await db().prepare('DELETE FROM witness_checkpoints').run();
+				if (from) await send(id, upTo(base), undefined, x);
+				const settledBefore = 'settled' in x ? x.settled.n : 0;
+				const got = await Promise.all([0, 1, 2, 3].map((v) => send(id, [...upTo(base), `v${v}`], from, x)));
+				expect(got.map((r) => r.status).sort()).toEqual([201, 409, 409, 409]);
+				expect(await rows()).toHaveLength(from ? 2 : 1);
+				// Nobody pays for a receipt that he didn't get.
+				if ('settled' in x) expect(x.settled.n - settledBefore).toBe(1);
+			}
+		});
+	}
 });
 
 describe('witness logs: the receipt before', () => {
