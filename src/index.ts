@@ -7957,9 +7957,10 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		).run();
 		if ((ins.meta?.changes ?? 0) !== 1) {
 			// Lost a race with an identical submission (for a witness log, perhaps with
-			// another checkpoint of it): answer with the row that won. A deferred payment is never settled for a row this request did
-			// not store; an on-chain one is recorded as unstored, since the row
-			// that exists is the winner's, not this payment's.
+			// another checkpoint of it): answer with the row that won. A deferred
+			// payment is never settled for a row this request did not store; an
+			// on-chain one is recorded as unstored, since the row that exists is the
+			// winner's, not this payment's.
 			const winner = await storedRow();
 			if (unstoredPayment) await recordUnstoredPayment(env, identity, unstoredPayment, 'lost_race');
 			unstoredPayment = null;
