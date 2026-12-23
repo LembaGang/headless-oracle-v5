@@ -350,7 +350,7 @@ describe('witness limits: reading', () => {
 		expect(read).toBe(5_000);
 		const perReceipt = (await readBy(ip)) / 5_000;
 		expect(perReceipt).toBeLessThan(1.01);
-		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 300) INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, high_water, created_at) SELECT n, '{}', 's', 1, '', '2026-12-22', 'x' FROM c`).run();
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 300) INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, through_rowid, created_at) SELECT n, '{}', 's', 1, '', n, 'x' FROM c`).run();
 		await db().prepare(`INSERT INTO witness_anchor_ots (batch, status, bitcoin_heights, created_at, updated_at) SELECT batch, 'pending', '[]', 'x', 'x' FROM witness_anchors`).run();
 		const before = await readBy(ip);
 		for (let after = 0; after < 300; after += 100) await get(`/v1/witness/anchors?after=${after}`, ip);

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS witness_anchors (
   statement_sha256 TEXT NOT NULL,     -- sha256:<hex> of statement
   receipts         INTEGER NOT NULL,  -- leaves in this batch
   leaves           TEXT NOT NULL,     -- the leaf hashes in order, 64 hex characters each, no separator
-  high_water       TEXT NOT NULL,     -- the latest received_at in this or any earlier batch
+  through_rowid    INTEGER NOT NULL,  -- every witness_checkpoints row up to this rowid has a batch
   created_at       TEXT NOT NULL      -- ISO 8601, as signed into the statement
 );
 

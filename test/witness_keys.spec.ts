@@ -40,9 +40,9 @@ async function handover(from: Key, to: Key, next: Key, previous: Str | null, cha
 const allow = { limit: async () => ({ success: true }) };
 const base = { ...env, WITNESS_POST_RL: allow, WITNESS_GET_RL: allow, WITNESS_ACCT_RL: allow } as unknown as typeof env;
 const withKey = (k: Key, more: Str = {}) => ({ ...base, WITNESS_LOG_PRIVATE_KEY: hex(k.sk), WITNESS_LOG_KEY_ID: k.id, ...more }) as typeof env;
-const changeTo = async (from: Key, to: Key, next: Key, reason: string): Promise<Str> => ({
+const changeTo = async (from: Key, to: Key, next: Key, reason: string, more: Record<string, unknown> = {}): Promise<Str> => ({
 	WITNESS_FIRST_PLEDGE_SHA256: await pledgeOf(to), WITNESS_LOG_NEXT_PRIVATE_KEY: hex(to.sk),
-	WITNESS_KEY_CHANGE: JSON.stringify({ from_key_id: from.id, from_key: from.pub, to_key_id: to.id, to_key: to.pub, reason, next_key_sha256: await pledgeOf(next) }),
+	WITNESS_KEY_CHANGE: JSON.stringify({ from_key_id: from.id, from_key: from.pub, to_key_id: to.id, to_key: to.pub, reason, next_key_sha256: await pledgeOf(next), ...more }),
 });
 async function call(path: string, e: typeof env, init: RequestInit = {}) {
 	const ctx = createExecutionContext();
@@ -389,7 +389,7 @@ describe('witness keys: a stolen key', () => {
 		await log.add(before);
 		await job(before);
 		await log.add(before);
-		const after = withKey(a, await changeTo(a, b, c, 'key_stolen'));
+		const after = withKey(a, await changeTo(a, b, c, 'key_stolen', { last_batch: '1' }));
 		// Until the job has run, the stolen key already signs nothing.
 		expect((await log.add(after)).body.error).toBe('witness_key_unconfigured');
 		expect(await job(after)).toMatchObject({ batch: 2, receipts: 1 });
@@ -418,6 +418,37 @@ describe('witness keys: a stolen key', () => {
 		expect(await counted([...receipts, ...forged], proofs, seen, keys, h)).toEqual(receipts);
 		// With no proof at hand the genuine ones still count: a receipt of the new key names them.
 		expect(await counted([...receipts, ...forged], new Map(), seen, keys, h)).toEqual(receipts);
+	});
+
+	it('is never handed over without the number of the last genuine batch, nor when the store has gone on from there', async () => {
+		const [a, b, c, x] = await Promise.all(['witness_test_a', 'witness_test_b', 'c', 'x'].map(makeKey));
+		const log = await makeLog();
+		for (let i = 0; i < 2; i++) { await log.add(withKey(a)); await job(withKey(a)); }
+		const none = async () => expect((await getJson('/v1/witness/keys')).handovers).toEqual([]);
+		const stolen = async (more: Record<string, unknown>, from = a) => withKey(a, await changeTo(from, b, c, 'key_stolen', more));
+		for (const more of [{}, { last_batch: '' }, { last_batch: 2 }, { last_batch: '02' }, { last_batch: 'all' }]) {
+			const e = await stolen(more);
+			await expect(job(e)).rejects.toThrow(typeof more.last_batch === 'number' ? /last_batch/ : /last_batch is the number of the last batch you have checked/);
+			// The stolen key signs nothing meanwhile.
+			expect((await log.add(e)).status).toBe(503);
+		}
+		for (const last_batch of ['1', '3', '0']) await expect(job(await stolen({ last_batch }))).rejects.toThrow(`batch ${last_batch} is the last genuine one, and the store's newest is 2`);
+		await none();
+		// A number where none belongs is refused too.
+		await expect(job(withKey(a, await changeTo(a, b, c, 'key_lost', { last_batch: '2' })))).rejects.toThrow(/exactly/);
+		// With the old secret deleted, as the runbook has it, the newest batch shows which key it was.
+		const gone = (e: typeof env) => ({ ...e, WITNESS_LOG_PRIVATE_KEY: undefined }) as unknown as typeof env;
+		await expect(job(gone(await stolen({ last_batch: '2' }, x)))).rejects.toThrow('does not start from the key in use');
+		await expect(job(gone(await stolen({ last_batch: '2' }, { ...a, id: 'x' })))).rejects.toThrow('does not start from the key in use');
+		await none();
+		await job(gone(await stolen({ last_batch: '2' })));
+		expect((await getJson('/v1/witness/keys')).handovers).toMatchObject([{ reason: 'key_stolen', last_batch: '2', last_batch_sha256: (await statements())[1].sha256 }]);
+	});
+
+	it('a WITNESS_KEY_CHANGE that is not JSON is never quoted: the watchdog\'s message is public', () => {
+		const pasted = hex(crypto.getRandomValues(new Uint8Array(32)));
+		expect(() => pendingWitnessKeyChange({ ...env, WITNESS_KEY_CHANGE: pasted } as typeof env, [])).toThrow(/needs exactly/);
+		try { pendingWitnessKeyChange({ ...env, WITNESS_KEY_CHANGE: pasted } as typeof env, []); } catch (err) { expect(String(err)).not.toContain(pasted.slice(0, 6)); }
 	});
 
 	it('a lost key: the same without the old key\'s secret, and its receipts count by their date', async () => {

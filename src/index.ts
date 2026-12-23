@@ -5991,6 +5991,8 @@ const WITNESS_HANDOVER_FIELDS = [
 ];
 const WITNESS_HANDOVER_REASONS = ['planned', 'key_lost', 'key_stolen'];
 // What the owner decides about a change. The rest of the statement is the batch job's.
+// After a theft that includes last_batch, the last batch that the owner has checked: the
+// statement vouches for the whole chain up to there, so it is never assumed.
 const WITNESS_KEY_CHANGE_MEMBERS = ['from_key', 'from_key_id', 'next_key_sha256', 'reason', 'to_key', 'to_key_id'];
 const WITNESS_KEY_RETRY_SECONDS = 3600;
 
@@ -6036,11 +6038,6 @@ const WITNESS_ANCHOR_UNBATCHED_ALARM_MS = 2 * 3600_000;
 // The served promise is a batch within 24 hours of received_at. This alarm comes long
 // before that, also while batches are being made: a backlog that grows breaks it too.
 const WITNESS_ANCHOR_LATE_ALARM_MS      = 6 * 3600_000;
-// How far before the newest batched received_at each run looks again. A POST
-// reads received_at, makes at most three D1 calls and then its row lands, so a
-// receipt can appear after one with a later received_at. D1 stops a query after
-// 30 seconds, so 15 minutes is far beyond the longest such delay.
-const WITNESS_ANCHOR_LOOKBACK_MS = 15 * 60_000;
 const WITNESS_ANCHORS_PAGE_SIZE  = 100;
 const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
 
@@ -6758,7 +6755,7 @@ const WITNESS_SPEC_DOC = {
 			valid:  'Only if from_key is the last key you hold, sequence and previous_handover_sha256 continue the chain, the SHA-256 of to_key is the pledge that came with from_key (pinned with your verifier, or next_key_sha256 of the handover before), to_key and to_key_id are new, and the signatures verify as reason asks. A key pinned in a newer release of your verifier overrides any handover.',
 			old_receipts: 'After "planned" or "key_lost" a receipt by the old key counts if its received_at is before effective_at. After "key_stolen" it counts only if it is in a batch of the chain that ends at last_batch_sha256, or in a batch signed by a later key, or is named, directly or through other receipts, by a receipt signed by a later key. Set any other aside, list it and go on.',
 			conflict: 'Two different valid handovers from one key: accept neither, and keep both as proof.',
-			making:  'For a planned change the witness first puts every receipt in a batch of the old key, then stores the handover in one step with that: from then on the old key signs nothing.',
+			making:  'For a planned change the witness first puts every receipt in a batch of the old key, then stores the handover in one step with that: from then on the old key signs nothing. After a theft the operator checks the batches first and names the last genuine one; no handover is signed without that number.',
 		},
 	},
 	anchors: {
@@ -7022,22 +7019,26 @@ export async function runWitnessPaymentSweep(env: Env, now: Date = new Date()): 
 // tree. The witness signs a statement about its root and the statement's SHA-256
 // is submitted to the OpenTimestamps calendars. The job runs from the minute
 // cron only: a checkpoint POST neither calls it nor waits for it.
-// Receipts in a received_at range that have no batch, oldest first. The
-// received_at index bounds the scan: it reads the range's rows (measured: two
-// per receipt) and nothing outside it, however large the table is.
+//
+// No receipt can be passed over, however late its row lands and whatever received_at it
+// carries: the job goes by the order in which rows landed. SQLite gives a new row the
+// rowid above all others, and no row is ever deleted, so a late one is always after every
+// row a batch has seen. Each batch stores through_rowid: up to there every row has a
+// batch. The next run starts after it and reads two rows per receipt, however large the
+// table is. 16 batches of 100 an hour hold 38,400 receipts a day; within that a receipt
+// waits less than a day, and the watchdog names one that has waited six hours.
+const WITNESS_NO_BATCH_SQL =
+	`c.rowid > ? AND NOT EXISTS (SELECT 1 FROM witness_anchor_leaves AS l WHERE l.checkpoint_sha256 = c.checkpoint_sha256)`;
 const WITNESS_ANCHOR_SELECT_SQL =
-	`SELECT c.checkpoint_sha256, c.received_at, c.receipt_json FROM witness_checkpoints AS c
-	 WHERE c.received_at >= ? AND c.received_at < ?
-	   AND NOT EXISTS (SELECT 1 FROM witness_anchor_leaves AS l WHERE l.checkpoint_sha256 = c.checkpoint_sha256)
-	 ORDER BY c.received_at, c.kid, c.session_id, c.count, c.last_entry_hash LIMIT ?`;
-// Later than any ISO timestamp.
-const WITNESS_ANCHOR_NO_UPPER_BOUND = '~';
+	`SELECT * FROM (SELECT c.rowid AS id, c.kid, c.session_id, c.count, c.last_entry_hash, c.checkpoint_sha256, c.received_at, c.receipt_json
+	   FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL} ORDER BY c.rowid LIMIT ?)
+	 ORDER BY received_at, kid, session_id, count, last_entry_hash`;
 
 // The last parameter is how many changes of key this run knows of. With one more in the
 // store its key signs no batch any longer: receipts is then NULL, which the column refuses,
 // and the whole transaction fails.
 const WITNESS_ANCHOR_INSERT_SQL =
-	`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, high_water, created_at)
+	`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, through_rowid, created_at)
 	 SELECT ?1, ?2, ?3, CASE WHEN (SELECT COUNT(*) FROM witness_handovers) = ?8 THEN ?4 END, ?5, ?6, ?7`;
 // One bound parameter for the whole batch (D1 allows about 100 per statement):
 // a JSON array of checkpoint_sha256 values, whose position is the leaf index.
@@ -7067,7 +7068,7 @@ async function ensureWitnessAnchorSchema(env: Env): Promise<void> {
 				statement_sha256 TEXT NOT NULL,
 				receipts         INTEGER NOT NULL,
 				leaves           TEXT NOT NULL,
-				high_water       TEXT NOT NULL,
+				through_rowid    INTEGER NOT NULL,
 				created_at       TEXT NOT NULL
 			)`,
 		),
@@ -7099,38 +7100,17 @@ async function ensureWitnessAnchorSchema(env: Env): Promise<void> {
 	return _witnessAnchorSchemaPromise;
 }
 
-interface WitnessAnchorCandidate { checkpoint_sha256: string; received_at: string; receipt_json: string }
+interface WitnessAnchorCandidate { id: number; checkpoint_sha256: string; received_at: string; receipt_json: string }
 
-async function selectUnbatched(db: D1Database, from: string, to: string, limit: number): Promise<WitnessAnchorCandidate[]> {
-	const { results, meta } = await db.prepare(WITNESS_ANCHOR_SELECT_SQL).bind(from, to, limit).all<WitnessAnchorCandidate>();
-	await noteWitnessRowsRead(db, meta, new Date());
-	return results ?? [];
-}
-
-// Where a run starts looking: just before the newest received_at any batch holds.
-function witnessAnchorFloor(highWater: string | null): string {
-	return highWater === null ? '' : new Date(Date.parse(highWater) - WITNESS_ANCHOR_LOOKBACK_MS).toISOString();
-}
-
-// The look-back rests on a bound on how late a row can land. This does not: once
-// an hour one past UTC day of receipts is checked for any that no batch holds, so
-// a receipt the look-back missed for any reason (a row restored by hand, say)
-// still gets a batch. The hour picks the day out of the next power of two, so the
-// order holds while the store grows and every day comes round (about three weeks
-// for a year of receipts). It reads at most one day's receipts.
-async function selectMissedOnPastDay(db: D1Database, floor: string, now: Date): Promise<WitnessAnchorCandidate[]> {
-	const first = await db.prepare(`SELECT MIN(received_at) AS t FROM witness_checkpoints`).first<{ t: string | null }>();
-	if (!first?.t || first.t >= floor) return [];
-	const dayMs = 86_400_000;
-	const firstDay = Math.floor(Date.parse(first.t) / dayMs);
-	const days = Math.floor(Date.parse(floor) / dayMs) - firstDay + 1;
-	let cycle = 1;
-	while (cycle < days) cycle *= 2;
-	const pick = Math.floor(now.getTime() / 3600_000) % cycle;
-	if (pick >= days) return [];
-	const from = (firstDay + pick) * dayMs;
-	const to = new Date(from + dayMs).toISOString();
-	return selectUnbatched(db, new Date(from).toISOString(), to < floor ? to : floor, WITNESS_ANCHOR_MAX_RECEIPTS);
+// The next receipts without a batch, and the rowid up to which every row has one once they
+// do. A receipt stamped by a clock ahead of `now` is left for a later run.
+async function selectUnbatched(db: D1Database, after: number, now: Date): Promise<{ rows: WitnessAnchorCandidate[]; through: number; more: boolean }> {
+	const { results, meta } = await db.prepare(WITNESS_ANCHOR_SELECT_SQL).bind(after, WITNESS_ANCHOR_MAX_RECEIPTS).all<WitnessAnchorCandidate>();
+	await noteWitnessRowsRead(db, meta, now);
+	const at = now.toISOString();
+	const rows = results.filter((r) => r.received_at <= at);
+	const waiting = results.filter((r) => r.received_at > at).map((r) => r.id - 1);
+	return { rows, through: Math.min(...waiting, Math.max(after, ...results.map((r) => r.id))), more: results.length === WITNESS_ANCHOR_MAX_RECEIPTS };
 }
 
 export interface WitnessAnchorRunResult {
@@ -7162,11 +7142,12 @@ async function submitWitnessAnchor(db: D1Database, batch: number, statementSha25
 	};
 }
 
-interface WitnessAnchorHead { batch: number; statement_sha256: string; high_water: string }
+interface WitnessAnchorHead { batch: number; statement: string; statement_sha256: string; through_rowid: number; created_at: string }
+const WITNESS_ANCHOR_HEAD_SQL = `SELECT batch, statement, statement_sha256, through_rowid, created_at FROM witness_anchors ORDER BY batch DESC LIMIT 1`;
 
 // Builds one batch from `rows` and stores it. Null when another run took the
 // batch number or one of the receipts first: this run then stored nothing.
-async function storeWitnessAnchor(db: D1Database, signer: WitnessSigner, handovers: readonly WitnessHandover[], prev: WitnessAnchorHead | null, rows: WitnessAnchorCandidate[], clock: Date): Promise<WitnessAnchorHead | null> {
+async function storeWitnessAnchor(db: D1Database, signer: WitnessSigner, handovers: readonly WitnessHandover[], prev: WitnessAnchorHead | null, rows: WitnessAnchorCandidate[], through: number, clock: Date): Promise<WitnessAnchorHead | null> {
 	const newest = rows[rows.length - 1].received_at;
 	// A key signs nothing dated before it took over, even if this clock is behind.
 	const keyStart = handovers[handovers.length - 1]?.effective_at;
@@ -7192,13 +7173,12 @@ async function storeWitnessAnchor(db: D1Database, signer: WitnessSigner, handove
 	statement.signature = await signPayload(statement, signer.privateKey);
 	const bytes = witnessJcs(statement);
 	const sha = `sha256:${await sha256Hex(bytes)}`;
-	const highWater = prev && prev.high_water > newest ? prev.high_water : newest;
 	try {
 		// One transaction: the statement, its leaves and its proof row all land or
 		// none does. The proof row starts as 'failed' (no calendar holds it), so a
 		// run that dies before submitting leaves a batch the hourly upkeep submits.
 		await db.batch([
-			db.prepare(WITNESS_ANCHOR_INSERT_SQL).bind(batch, bytes, sha, rows.length, leaves.map(toHex).join(''), highWater, createdAt, handovers.length),
+			db.prepare(WITNESS_ANCHOR_INSERT_SQL).bind(batch, bytes, sha, rows.length, leaves.map(toHex).join(''), through, createdAt, handovers.length),
 			db.prepare(WITNESS_ANCHOR_LEAVES_SQL).bind(batch, JSON.stringify(rows.map((r) => r.checkpoint_sha256))),
 			db.prepare(`INSERT INTO witness_anchor_ots (batch, status, proof, bitcoin_heights, created_at, submitted_at, updated_at, detail) VALUES (?, 'failed', NULL, '[]', ?, NULL, ?, 'not submitted yet')`)
 				.bind(batch, createdAt, createdAt),
@@ -7210,7 +7190,7 @@ async function storeWitnessAnchor(db: D1Database, signer: WitnessSigner, handove
 		if (taken) return null;
 		throw err;
 	}
-	return { batch, statement_sha256: sha, high_water: highWater };
+	return { batch, statement: bytes, statement_sha256: sha, through_rowid: through, created_at: createdAt };
 }
 
 // Resubmits batches no calendar took, then asks about pending proofs, both oldest
@@ -7300,22 +7280,12 @@ export async function runWitnessAnchorJob(env: Env, opts: { now?: Date; fetch?: 
 		// Read before the receipts: if another run stores a batch in between, this
 		// one's batch number is taken and it stores nothing. That holds for each
 		// batch of a run, whose `prev` is then the one just stored.
-		let prev = await db.prepare(`SELECT batch, statement_sha256, high_water FROM witness_anchors ORDER BY batch DESC LIMIT 1`).first<WitnessAnchorHead>();
+		let prev = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
 		for (let n = 0; signer && n < (upkeep ? 1 : WITNESS_ANCHOR_MAX_BATCHES); n++) {
-			const floor = witnessAnchorFloor(prev?.high_water ?? null);
-			// A missed receipt is older than anything in the window, so it goes first.
-			let rows = upkeep && prev ? await selectMissedOnPastDay(db, floor, started) : [];
-			if (rows.length > 0) {
-				console.error(`WITNESS_ANCHOR_MISSED_RECEIPTS found=${rows.length} first=${rows[0].received_at}`);
-			} else {
-				// A receipt stamped by a clock ahead of this one waits for a later run.
-				// The bound is exclusive, hence the added millisecond.
-				const upTo = new Date((opts.now ?? new Date()).getTime() + 1).toISOString();
-				rows = await selectUnbatched(db, floor, upTo, WITNESS_ANCHOR_MAX_RECEIPTS);
-			}
+			const { rows, through, more } = await selectUnbatched(db, prev?.through_rowid ?? 0, opts.now ?? new Date());
 			if (rows.length === 0) break;
 			// created_at is read after the receipts, so it is never before one of them.
-			const stored = await storeWitnessAnchor(db, signer, handovers, prev, rows, opts.now ?? new Date());
+			const stored = await storeWitnessAnchor(db, signer, handovers, prev, rows, through, opts.now ?? new Date());
 			if (!stored) { result.lost_race = true; break; }
 			prev = stored;
 			result.batch = stored.batch;
@@ -7323,7 +7293,7 @@ export async function runWitnessAnchorJob(env: Env, opts: { now?: Date; fetch?: 
 			const sub = await submitWitnessAnchor(db, stored.batch, stored.statement_sha256, opts.now ?? new Date(), fetchFn);
 			await sub.update.run();
 			if (sub.ok) result.submitted.push(stored.batch);
-			if (rows.length < WITNESS_ANCHOR_MAX_RECEIPTS) break;
+			if (!more) break;
 		}
 		// A planned change waits until every receipt is in a batch of the old key.
 		if (change) await changeWitnessKey(env, handovers, change, opts.now ?? new Date());
@@ -7346,20 +7316,25 @@ async function witnessAnchorProblem(env: Env, now: Date): Promise<string | null>
 	const change = pendingWitnessKeyChange(env, handovers);
 	if (change) return `the change of the witness's signing key to ${change.to_key_id} is not made yet`;
 	if (!await witnessSigner(env, handovers)) return 'the witness has no signing key of its own (WITNESS_LOG_PRIVATE_KEY, WITNESS_LOG_KEY_ID), so it makes no batch and answers checkpoints of witness logs with 503';
-	const last = await db.prepare(`SELECT batch, high_water, created_at FROM witness_anchors ORDER BY batch DESC LIMIT 1`)
-		.first<{ batch: number; high_water: string; created_at: string }>();
+	const last = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
 	const problems: string[] = [];
-	const [oldest] = await selectUnbatched(db, witnessAnchorFloor(last?.high_water ?? null), WITNESS_ANCHOR_NO_UPPER_BOUND, 1);
+	// The oldest receipt without a batch, of those received from `since` on. (The plus keeps
+	// SQLite from walking the whole received_at index.)
+	const oldestWaiting = async (since: string): Promise<{ at: string; ms: number } | null> => {
+		const row = await db.prepare(`SELECT c.received_at AS at FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL} AND +c.received_at >= ? ORDER BY +c.received_at LIMIT 1`)
+			.bind(last?.through_rowid ?? 0, since).first<{ at: string }>();
+		return row && { at: row.at, ms: now.getTime() - Date.parse(row.at) };
+	};
+	const oldest = await oldestWaiting('');
 	const working = !!last && now.getTime() - Date.parse(last.created_at) <= 3600_000;
-	if (oldest && !working && now.getTime() - Date.parse(oldest.received_at) > WITNESS_ANCHOR_UNBATCHED_ALARM_MS) {
-		problems.push(`a receipt of ${oldest.received_at} has no batch after 2h (newest batch: ${last ? `${last.batch}, ${last.created_at}` : 'none'})`);
-	} else if (oldest && last && now.getTime() - Date.parse(oldest.received_at) > WITNESS_ANCHOR_LATE_ALARM_MS) {
+	if (oldest && !working && oldest.ms > WITNESS_ANCHOR_UNBATCHED_ALARM_MS) {
+		problems.push(`a receipt of ${oldest.at} has no batch after 2h (newest batch: ${last ? `${last.batch}, ${last.created_at}` : 'none'})`);
+	} else if (oldest && last && oldest.ms > WITNESS_ANCHOR_LATE_ALARM_MS) {
 		// Receipts from before batch 1 are under no promise and may still be waiting their turn.
 		const first = await db.prepare(`SELECT created_at FROM witness_anchors WHERE batch = 1`).first<{ created_at: string }>();
-		const floor = witnessAnchorFloor(last.high_water);
-		const [late] = await selectUnbatched(db, first!.created_at > floor ? first!.created_at : floor, WITNESS_ANCHOR_NO_UPPER_BOUND, 1);
-		if (late && now.getTime() - Date.parse(late.received_at) > WITNESS_ANCHOR_LATE_ALARM_MS) {
-			problems.push(`a receipt of ${late.received_at} has no batch after 6h, though batches are being made; each is promised one within 24h`);
+		const late = await oldestWaiting(first!.created_at);
+		if (late && late.ms > WITNESS_ANCHOR_LATE_ALARM_MS) {
+			problems.push(`a receipt of ${late.at} has no batch after 6h, though batches are being made; each is promised one within 24h`);
 		}
 	}
 	const { results: open } = await db.prepare(
@@ -7400,7 +7375,7 @@ async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: D
 	if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
 	const limited = await rateLimit();
 	if (limited) return limited;
-	const unavailable = () => wj({ error: 'witness_unavailable' }, 503);
+	const unavailable = () => wj(WITNESS_STORE_DOWN, 503);
 	const raw = (body: string | Uint8Array, headers: Record<string, string>) => new Response(body, {
 		headers: { 'Access-Control-Allow-Origin': '*', 'X-Oracle-Version': 'v5', 'X-RateLimit-Limit': String(WITNESS_RATE_LIMIT_PER_MIN), ...headers },
 	});
@@ -7988,9 +7963,13 @@ async function witnessPrivateKeyOf(env: Env, publicKey: string): Promise<string 
 // The change the owner has asked for in WITNESS_KEY_CHANGE and that is not made yet, or null.
 export function pendingWitnessKeyChange(env: Env, handovers: readonly WitnessHandover[]): WitnessHandover | null {
 	if (!env.WITNESS_KEY_CHANGE) return null;
-	const c: unknown = JSON.parse(env.WITNESS_KEY_CHANGE);
-	if (!isPlainObject(c) || !hasExactlyMembers(c, WITNESS_KEY_CHANGE_MEMBERS) || !WITNESS_HANDOVER_REASONS.includes(c.reason as string)) {
-		throw new Error(`WITNESS_KEY_CHANGE needs exactly ${WITNESS_KEY_CHANGE_MEMBERS.join(', ')}, and a reason of ${WITNESS_HANDOVER_REASONS.join(', ')}`);
+	let c: unknown = null;
+	// The parser's own message quotes the text, and the watchdog's messages are public.
+	try { c = JSON.parse(env.WITNESS_KEY_CHANGE); } catch { /* not an object */ }
+	const stolen = isPlainObject(c) && c.reason === 'key_stolen';
+	const members = stolen ? [...WITNESS_KEY_CHANGE_MEMBERS, 'last_batch'].sort() : WITNESS_KEY_CHANGE_MEMBERS;
+	if (!isPlainObject(c) || !hasExactlyMembers(c, members) || !WITNESS_HANDOVER_REASONS.includes(c.reason as string) || (stolen && !(typeof c.last_batch === 'string' && /^(0|[1-9]\d{0,14})$/.test(c.last_batch)))) {
+		throw new Error(`WITNESS_KEY_CHANGE needs exactly ${members.join(', ')}, and a reason of ${WITNESS_HANDOVER_REASONS.join(', ')}${stolen ? '; last_batch is the number of the last batch you have checked (OPERATOR_RUNBOOK.md section 12)' : ''}`);
 	}
 	return handovers.some((h) => h.to_key === c.to_key) ? null : c as WitnessHandover;
 }
@@ -8006,6 +7985,15 @@ async function witnessSigner(env: Env, handovers: readonly WitnessHandover[]): P
 	const inUse = await witnessKeyInUse(env, handovers);
 	const privateKey = inUse && await witnessPrivateKeyOf(env, inUse.public_key);
 	return privateKey ? { id: inUse.id, privateKey } : null;
+}
+
+// Whether `key` (hex) signed this statement: the JCS bytes without its signature.
+async function signedByWitnessKey({ signature, ...rest }: Record<string, string>, key: string): Promise<boolean> {
+	try {
+		return await ed.verifyAsync(fromHex(signature), new TextEncoder().encode(witnessJcs(rest)), fromHex(key), { zip215: false });
+	} catch {
+		return false;
+	}
 }
 
 // Why a chain of handovers must not be served or believed, or null. `pledge` is the one that
@@ -8046,8 +8034,7 @@ const WITNESS_HANDOVER_INSERT_SQL =
 	`INSERT OR IGNORE INTO witness_handovers (sequence, statement, created_at)
 	 SELECT ?1, ?2, ?3 WHERE COALESCE((SELECT MAX(batch) FROM witness_anchors), 0) = ?4
 	   AND COALESCE((SELECT MAX(received_at) FROM witness_checkpoints), '') < ?5
-	   AND (?6 != 'planned' OR NOT EXISTS (SELECT 1 FROM witness_checkpoints AS c WHERE c.received_at >= ?7
-	        AND NOT EXISTS (SELECT 1 FROM witness_anchor_leaves AS l WHERE l.checkpoint_sha256 = c.checkpoint_sha256)))`;
+	   AND (?6 != 'planned' OR NOT EXISTS (SELECT 1 FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL.replace('?', '?7')}))`;
 
 // Makes the change of key: fills in the statement, signs it, checks it as a verifier would
 // and stores it. Here and not on the owner's machine because the key in use exists only as a
@@ -8055,13 +8042,17 @@ const WITNESS_HANDOVER_INSERT_SQL =
 // and closed in one step. If a receipt or a batch came in between, a later run tries again.
 async function changeWitnessKey(env: Env, handovers: readonly WitnessHandover[], change: WitnessHandover, clock: Date): Promise<void> {
 	const db = env.WITNESS_DB!;
-	const head = await db.prepare(`SELECT batch, statement_sha256, high_water FROM witness_anchors ORDER BY batch DESC LIMIT 1`).first<WitnessAnchorHead>();
+	const head = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
 	const newest = await db.prepare(`SELECT MAX(received_at) AS t FROM witness_checkpoints`).first<{ t: string | null }>();
 	const last = handovers[handovers.length - 1];
 	const after = [newest?.t, last?.effective_at].map((t) => (t ? Date.parse(t) + 1 : 0));
 	const effectiveAt = new Date(Math.max(clock.getTime(), ...after)).toISOString();
 	const inUse = await witnessKeyInUse(env, handovers);
-	if (inUse && (inUse.id !== change.from_key_id || inUse.public_key !== change.from_key)) throw new Error('WITNESS_KEY_CHANGE does not start from the key in use');
+	// Without the old key's secret the newest batch shows which key that was.
+	const newestBatch = head ? JSON.parse(head.statement) as Record<string, string> : null;
+	if (inUse ? inUse.id !== change.from_key_id || inUse.public_key !== change.from_key
+		: newestBatch && (newestBatch.public_key_id !== change.from_key_id || !await signedByWitnessKey(newestBatch, change.from_key))) throw new Error('WITNESS_KEY_CHANGE does not start from the key in use');
+	if (change.reason === 'key_stolen' && change.last_batch !== String(head?.batch ?? 0)) throw new Error(`WITNESS_KEY_CHANGE says that batch ${change.last_batch} is the last genuine one, and the store's newest is ${head?.batch ?? 0} (OPERATOR_RUNBOOK.md section 12)`);
 	const toKey = await witnessPrivateKeyOf(env, change.to_key);
 	if (!toKey) throw new Error('WITNESS_LOG_NEXT_PRIVATE_KEY is not the private half of to_key in WITNESS_KEY_CHANGE');
 	const body: WitnessHandover = {
@@ -8078,7 +8069,7 @@ async function changeWitnessKey(env: Env, handovers: readonly WitnessHandover[],
 	const fault = await witnessHandoverFault([...handovers, statement], env.WITNESS_FIRST_PLEDGE_SHA256 ?? '');
 	if (fault) throw new Error(`the change of the witness's key was not made: ${fault}`);
 	const stored = await db.prepare(WITNESS_HANDOVER_INSERT_SQL)
-		.bind(handovers.length + 1, witnessJcs(statement), clock.toISOString(), head?.batch ?? 0, effectiveAt, change.reason, witnessAnchorFloor(head?.high_water ?? null)).run();
+		.bind(handovers.length + 1, witnessJcs(statement), clock.toISOString(), head?.batch ?? 0, effectiveAt, change.reason, head?.through_rowid ?? 0).run();
 	console.log(JSON.stringify({ event: 'WITNESS_KEY_CHANGE', stored: stored.meta.changes === 1, to_key_id: change.to_key_id, reason: change.reason, last_batch: body.last_batch }));
 }
 

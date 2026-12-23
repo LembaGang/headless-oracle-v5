@@ -384,21 +384,45 @@ describe('witness anchors: nothing is skipped, doubled or left out of the count'
 		await job(cal.fetchFn);
 		await seed([{ n: 3, at: iso(T0 - 90_000) }]);
 		expect(await job(cal.fetchFn, T0 + 10 * MIN)).toMatchObject({ batch: 2, receipts: 1 });
-		// The late one did not pull the look-back window back with it.
-		expect((await db().prepare('SELECT high_water FROM witness_anchors WHERE batch = 2').first<{ high_water: string }>())!.high_water).toBe(iso(T0 - 5_000));
 		expect(await assertStoreSound()).toEqual({ batches: 2, leaves: 3 });
 	});
 
-	it('a receipt older than the look-back is found by the hourly check of past days, on every day of the store', async () => {
+	// CHANGED: a receipt that landed over 15 minutes late used to wait for an hourly check of
+	// one past day, which came round to its day in about three weeks for a year of receipts.
+	it('a receipt that lands days late, on any day of a long store, is in the very next batch, and the alarm is not needed', async () => {
 		const cal = calendars();
 		const day = 24 * HOUR;
-		await seed(Array.from({ length: 5 }, (_, i) => ({ n: i + 1, at: iso(T0 - (4 - i) * day) })));
-		await job(cal.fetchFn);
-		await seed([{ n: 10, at: iso(T0 - 4 * day + HOUR) }, { n: 11, at: iso(T0 - 2 * day - HOUR) }]);
-		expect((await job(cal.fetchFn, T0 + 10 * MIN)).batch, 'outside the look-back').toBeNull();
+		await seed(Array.from({ length: 365 }, (_, i) => ({ n: i + 1, at: iso(T0 - (365 - i) * day) })));
+		for (let r = 0; r < 2; r++) await job(cal.fetchFn);
+		expect((await assertStoreSound()).leaves).toBe(365);
+		for (const [i, ago] of [400 * day, 200 * day, 2 * day, 16 * MIN].entries()) {
+			const at = T0 + (i + 1) * 10 * MIN;
+			await seed([{ n: 1000 + i, at: iso(at - ago), session: 'late' }, { n: 2000 + i, at: iso(at) }]);
+			expect(await job(cal.fetchFn, at)).toMatchObject({ receipts: 2 });
+			expect((await call(seededQuery(1000 + i, 'late'))).status).toBe(200);
+		}
+		await assertStoreSound();
+	});
+
+	it('receipts with every kind of date, landing between runs that overlap or fail, each have a batch two runs later', async () => {
+		const cal = calendars();
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		for (let h = 1; h <= 8; h++) await job(cal.fetchFn, T0 + h * HOUR, testEnv, true);
-		expect(await assertStoreSound()).toEqual({ batches: 3, leaves: 7 });
+		let x = 7;
+		const rnd = (n: number) => (x = (x * 48271) % 2147483647) % n;
+		const failing = { ...testEnv, WITNESS_DB: { prepare: db().prepare.bind(db()), batch: async () => { throw new Error('D1 is gone'); } } };
+		await ensureWitnessSchema(testEnv);
+		let n = 0;
+		for (let run = 1; run <= 40; run++) {
+			const now = T0 + run * 10 * MIN;
+			await seed(Array.from({ length: rnd(60) }, () => ({ n: ++n, at: iso(now - [0, rnd(5) * MIN, rnd(48) * HOUR, -rnd(3) * 1000][rnd(4)]) })));
+			if (run % 7 === 0) await expect(job(cal.fetchFn, now, failing)).rejects.toThrow();
+			else await Promise.all(Array.from({ length: 1 + rnd(3) }, () => job(cal.fetchFn, now)));
+			if (run % 5 === 0) {
+				await job(cal.fetchFn, now + 4_000);
+				await job(cal.fetchFn, now + 5_000);
+				expect((await assertStoreSound()).leaves, `run ${run}`).toBe(n);
+			}
+		}
 	});
 
 	it('two overlapping runs: one batch, no gap, and the loser changes nothing and submits nothing', async () => {
@@ -482,19 +506,11 @@ describe('witness anchors: nothing is skipped, doubled or left out of the count'
 		expect(await assertStoreSound()).toEqual({ batches: 1, leaves: 1 });
 		expect(await job(cal.fetchFn, T0 + 10 * MIN)).toMatchObject({ batch: 2, receipts: 2 });
 		expect(await assertStoreSound()).toEqual({ batches: 2, leaves: 3 });
-		// Should a later one be selected all the same, nothing is signed.
+		// Should the clock step back after a later one was selected, nothing is signed.
 		await seed([{ n: 4, at: iso(T0 + HOUR) }]);
-		const unbounded = { ...testEnv, WITNESS_DB: new Proxy(db(), {
-			get(target, prop) {
-				if (prop === 'prepare') return (sql: string) => {
-					const st = target.prepare(sql);
-					return sql === witnessAnchorSql().select ? { bind: (from: string, _to: string, limit: number) => st.bind(from, '~', limit) } : st;
-				};
-				const v = Reflect.get(target, prop);
-				return typeof v === 'function' ? v.bind(target) : v;
-			},
-		}) };
-		await expect(job(cal.fetchFn, T0 + 20 * MIN, unbounded)).rejects.toThrow('before a receipt');
+		let reads = 0;
+		const back = { get now() { return new Date(reads++ < 2 ? T0 + 2 * HOUR : T0 + 20 * MIN); }, fetch: cal.fetchFn };
+		await expect(runWitnessAnchorJob(testEnv, back)).rejects.toThrow('before a receipt');
 		expect(await assertStoreSound()).toEqual({ batches: 2, leaves: 3 });
 	});
 
@@ -731,7 +747,7 @@ describe('witness anchors: a calendar or an explorer that lies or breaks', () =>
 });
 
 describe('witness anchors: cost', () => {
-	it('selecting the unbatched reads the look-back window, not the table; a batch writes one row per receipt plus a handful', async () => {
+	it('selecting the unbatched reads what has landed since the last batch, not the table; a batch writes one row per receipt plus a handful', async () => {
 		const sql = witnessAnchorSql();
 		const seedMany = (from: number, to: number, startSec: number, stepSec: number) => db().prepare(
 			`WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM n WHERE i < ?)
@@ -743,19 +759,20 @@ describe('witness anchors: cost', () => {
 		await seedMany(1, 50_000, start, 60);
 		await db().prepare(`INSERT INTO witness_anchor_leaves (checkpoint_sha256, batch, leaf_index) SELECT checkpoint_sha256, 1, count FROM witness_checkpoints`).run();
 		await seedMany(50_001, 50_100, start + 50_000 * 60, 1);
-		const floor = iso((start + 49_999 * 60 - 15 * 60) * 1000);
-		const res = await db().prepare(sql.select).bind(floor, '~', 250).all();
+		const res = await db().prepare(sql.select).bind(50_000, 250).all();
 		expect(res.results.length).toBe(100);
-		// 16 receipts in the look-back and 100 new ones, two rows each.
-		console.log(`WITNESS_ANCHOR_SELECT_COST rows_read=${res.meta.rows_read} for 116 rows in range of 50,100`);
-		expect(res.meta.rows_read).toBeLessThanOrEqual(116 * 2 + 5);
-		// Control: with no lower bound the same query reads the whole table.
-		const whole = await db().prepare(sql.select).bind('', '~', 250).all();
+		// The 100 new ones, two rows each.
+		console.log(`WITNESS_ANCHOR_SELECT_COST rows_read=${res.meta.rows_read} for 100 new receipts of 50,100`);
+		expect(res.meta.rows_read).toBeLessThanOrEqual(100 * 2 + 5);
+		// Nothing new: next to nothing is read.
+		expect((await db().prepare(sql.select).bind(50_100, 250).all()).meta.rows_read).toBeLessThanOrEqual(2);
+		// Control: from the beginning the same query reads the whole table.
+		const whole = await db().prepare(sql.select).bind(0, 250).all();
 		expect(whole.meta.rows_read).toBeGreaterThan(50_000);
 
 		const ids = JSON.stringify(Array.from({ length: 100 }, (_, i) => `sha256:${50_001 + i}`));
 		const [anchor, leaves] = await db().batch([
-			db().prepare(sql.insertAnchor).bind(2, '{}', 'sha256:s', 100, '', floor, floor, 0),
+			db().prepare(sql.insertAnchor).bind(2, '{}', 'sha256:s', 100, '', 50_100, iso(T0), 0),
 			db().prepare(sql.insertLeaves).bind(2, ids),
 		]);
 		console.log(`WITNESS_ANCHOR_WRITE_COST anchor=${anchor.meta.rows_written} leaves=${leaves.meta.rows_written} for 100 receipts`);
@@ -825,7 +842,7 @@ describe('witness anchors: routes', () => {
 	});
 
 	it('anchors: at most 100 a page, next_after leads to the rest, a bad after is 400', async () => {
-		const row = db().prepare(`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, high_water, created_at) VALUES (?, ?, ?, 1, ?, '', '')`);
+		const row = db().prepare(`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, through_rowid, created_at) VALUES (?, ?, ?, 1, ?, 0, '')`);
 		const ots = db().prepare(`INSERT INTO witness_anchor_ots (batch, status, bitcoin_heights, created_at, updated_at) VALUES (?, 'failed', '[]', '', '')`);
 		await db().batch(Array.from({ length: 101 }, (_, i) => [row.bind(i + 1, `{"batch":"${i + 1}"}`, `sha256:${i}`, 'a'.repeat(64)), ots.bind(i + 1)]).flat());
 		const first = await list();
@@ -993,11 +1010,16 @@ describe('witness anchors: watchdog', () => {
 		expect(await anchorStep()).toContain(`a receipt of ${iso(NOW - 121 * MIN)} has no batch after 2h (newest batch: none)`);
 		await job(calendars().fetchFn, NOW);
 		expect(await anchorStep()).toBeNull();
+		// One that lands late, dated days before the newest batch, while the job is not running.
+		await seed([{ n: 3, at: iso(NOW - 3 * 24 * HOUR) }]);
+		expect(await anchorStep(NOW + 2 * HOUR)).toContain(`a receipt of ${iso(NOW - 3 * 24 * HOUR)} has no batch after 2h`);
+		await job(calendars().fetchFn, NOW + 2 * HOUR);
+		expect(await anchorStep(NOW + 2 * HOUR)).toBeNull();
 		// A backlog of 301: three batches in, one receipt left over.
 		await seed(Array.from({ length: 301 }, (_, i) => ({ n: 100 + i, at: iso(NOW + i) })));
 		await job(calendars().fetchFn, NOW + 3 * HOUR);
 		expect(await anchorStep(NOW + 3 * HOUR + 30 * MIN)).toBeNull();
-		expect(await anchorStep(NOW + 4 * HOUR + MIN)).toContain('has no batch after 2h (newest batch: 4');
+		expect(await anchorStep(NOW + 4 * HOUR + MIN)).toContain('has no batch after 2h (newest batch: 5');
 	});
 
 	it('names a receipt that is six hours old while batches are being made, long before the 24 hours promised; one from before batch 1 is under no promise', async () => {
