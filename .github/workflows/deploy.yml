@@ -205,6 +205,21 @@ jobs:
           EOF
           node "$RUNNER_TEMP/token-check.mjs"
 
+      # Information for the summary, never a gate: the deploy is safe either way (receipts
+      # stored under a refused name stay readable). Reads D1, which the deploy itself does
+      # not, so a token without that permission only leaves it unread.
+      - name: Sessions in the witness store that start with "wl" and a digit (read only)
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "Sessions named wl<digit> in the live witness store (none if results is empty):" >> "$GITHUB_STEP_SUMMARY"
+          npx --no-install wrangler d1 execute chirindo_witness --remote --json --command "$(cat scripts/witness-log-sessions.sql)" | tee -a "$GITHUB_STEP_SUMMARY" \
+            || { echo "not read: run scripts/witness-log-sessions.sql by hand" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+
       - name: Version live before this deploy (rollback target)
         id: before
         env:
