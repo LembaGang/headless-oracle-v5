@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as ed from '@noble/ed25519';
-import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessAddressReads, witnessSql } from '../src';
+import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessAddressReads, witnessClientKey, witnessNetworks, witnessSql } from '../src';
 
 // The free witness service's limits (witness-spec/0.7 submit.daily_cap): per log key, per
 // client address, on new keys, and over everybody. Keys are made on each run; addresses
@@ -97,6 +97,7 @@ describe('witness limits: one address', () => {
 		expect(u[`first:${known.kid}`]).toBeUndefined();
 	});
 
+	// CHANGED (round 3): the /56 and the /48 around a /64 are counted too.
 	it('is an IPv6 /64, or the IPv4 address an IPv4-mapped one names; X-Original-IP is not read', async () => {
 		const id = await knownIdentity();
 		for (const [n, ip] of ['2001:db8:1:2::1', '2001:0db8:0001:0002:ffff:0:0:9', '2001:db8:1:3::1', '198.51.100.4', '::ffff:198.51.100.4'].entries()) {
@@ -104,7 +105,8 @@ describe('witness limits: one address', () => {
 		}
 		const u = await usage();
 		expect([u[`addr:${await hash('2001:db8:1:2::/64')}`], u[`addr:${await hash('2001:db8:1:3::/64')}`], u[`addr:${await hash('198.51.100.4')}`]]).toEqual([2, 1, 2]);
-		expect(Object.keys(u).filter((p) => p.startsWith('addr:'))).toHaveLength(3);
+		expect([u[`addr:${await hash('2001:db8:1:0::/56')}`], u[`addr:${await hash('2001:db8:1::/48')}`]]).toEqual([3, 3]);
+		expect(Object.keys(u).filter((p) => p.startsWith('addr:'))).toHaveLength(5);
 	});
 
 	it('requests without CF-Connecting-IP share one address and its limits', async () => {
@@ -136,7 +138,99 @@ describe('witness limits: one address', () => {
 	});
 });
 
+describe('witness limits: the networks around an IPv6 address', () => {
+	it('are its /56 and its /48; an IPv4 address and anything unreadable have none', () => {
+		expect(witnessNetworks(witnessClientKey('2001:0db8:0077:12fe:1::9'))).toEqual(['2001:db8:77:1200::/56', '2001:db8:77::/48']);
+		expect(witnessNetworks(witnessClientKey('2001:db8:77:fe::1'))).toEqual(['2001:db8:77:0::/56', '2001:db8:77::/48']);
+		expect(witnessNetworks(witnessClientKey('::1'))).toEqual(['0:0:0:0::/56', '0:0:0::/48']);
+		for (const ip of ['203.0.113.5', '::ffff:203.0.113.5', '1:2:3', null, '']) expect(witnessNetworks(witnessClientKey(ip)), String(ip)).toEqual([null, null]);
+	});
+
+	it('have 1,500 a day for a /56 and 1,800 for a /48, however many /64s send; another /48 and IPv4 are not touched', async () => {
+		const id = await knownIdentity();
+		const [net56, net48] = [`addr:${await hash('2001:db8:77:1200::/56')}`, `addr:${await hash('2001:db8:77::/48')}`];
+		await set(net56, 1499);
+		await set(net48, 1798);
+		expect((await send(id, 1, '2001:db8:77:1201::1')).status).toBe(201);
+		const before = await usage();
+		const refused = await send(id, 2, '2001:db8:77:1202::1');
+		isRefusal(refused, 'network');
+		expect(refused.body.message).toContain('the next receipt covers it');
+		expect(await usage()).toEqual(before);
+		expect((await send(id, 2, '2001:db8:77:1301::1')).status).toBe(201);
+		for (const forget of [true, false]) {
+			if (forget) clearWitnessSchemaCache();
+			isRefusal(await send(await knownIdentity(), 1, '2001:db8:77:ff00::1'), 'network');
+		}
+		expect((await send(id, 3, '2001:db8:78:1201::1')).status).toBe(201);
+		expect((await send(id, 4, '203.0.113.50')).status).toBe(201);
+		expect(await usage()).toMatchObject({ [net56]: 1500, [net48]: 1800, anon: 4 });
+	});
+
+	// Review round 2, fault 12: 84 /64s of one /48 used up the day for every new log.
+	it('one /48 may bring 60 new log keys a day; a key the witness knows goes on', async () => {
+		const got: Awaited<ReturnType<typeof send>>[] = [];
+		for (let net = 0; net < 3; net++) for (let i = 0; i < 25; i++) got.push(await send(await makeIdentity(), 1, `2001:db8:79:${net}00::1`));
+		expect(got.map((r) => r.status)).toEqual([...Array(60).fill(201), ...Array(15).fill(429)]);
+		isRefusal(got[74], 'new_keys_per_network');
+		expect((await send(await knownIdentity(), 1, '2001:db8:79:300::1')).status).toBe(201);
+		expect((await send(await makeIdentity(), 1, '2001:db8:7a::1')).status).toBe(201);
+	});
+
+	it('are stored as keyed hashes only', async () => {
+		await send(await makeIdentity(), 1, '2001:db8:7b:1234::1');
+		const pools = Object.keys(await usage()).filter((p) => /^(addr|new):/.test(p));
+		expect(pools).toHaveLength(5);
+		for (const p of pools) expect(p).toMatch(/^(addr|new):[0-9a-f]{32}$/);
+	});
+});
+
 describe('witness limits: over everybody', () => {
+	it('keys of the last 7 days have at most 3,500 of the 5,000 with today\'s; the rest is kept for older ones', async () => {
+		const ip = '203.0.113.26';
+		const day = (ago: number) => new Date(Date.parse(today()) - ago * 86_400_000).toISOString();
+		const seen = async (at: string) => { const id = await knownIdentity(); await db().prepare('UPDATE witness_checkpoints SET received_at = ? WHERE kid = ?').bind(at, id.kid).run(); return id; };
+		const [yesterday, week, older] = [await seen(day(1)), await seen(day(7)), await seen(new Date(Date.parse(day(7)) - 1).toISOString())];
+		const early = await makeIdentity();
+		expect((await send(early, 1, ip)).status).toBe(201);
+		expect((await send(yesterday, 1, ip)).status).toBe(201);
+		expect((await send(week, 1, ip)).status).toBe(201);
+		expect((await send(older, 1, ip)).status).toBe(201);
+		expect(await usage()).toMatchObject({ 'new-keys': 1, 'recent-keys': 2, anon: 4 });
+		await set('new-keys', 2000);
+		await set('recent-keys', 1499);
+		await set('anon', 3600);
+		expect((await send(yesterday, 2, ip)).status).toBe(201);
+		const before = await usage();
+		for (const forget of [true, false]) {
+			if (forget) clearWitnessSchemaCache();
+			for (const id of [yesterday, week, early, await makeIdentity()]) isRefusal(await send(id, 3, ip), 'recent_keys');
+		}
+		expect(await usage()).toEqual(before);
+		for (const n of [2, 3]) expect((await send(older, n, ip)).status).toBe(201);
+		// With today's part full as well, the reason is the one that holds for the key.
+		clearWitnessSchemaCache();
+		await set('new-keys', 2500);
+		await set('recent-keys', 1000);
+		await set(`new:${await hash(ip)}`, 30);
+		isRefusal(await send(yesterday, 4, ip), 'recent_keys');
+		isRefusal(await send(early, 4, ip), 'new_keys');
+		clearWitnessSchemaCache();
+		isRefusal(await send(await makeIdentity(), 1, ip), 'new_keys_per_address');
+	});
+
+	it('a refusal never says when the entries will be covered', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		await set('new-keys', 2500);
+		const a = await send(await makeIdentity(), 1, '203.0.113.27');
+		await set('anon', 5000);
+		const b = await send(await knownIdentity(), 1, '203.0.113.27');
+		for (const r of [a, b]) {
+			expect(r.body.message).toContain('Nothing was stored for this checkpoint; the next receipt covers it.');
+			expect(r.body.message).not.toMatch(/will be|covered (then|at|by)/);
+		}
+	});
+
 	it('log keys first seen today use at most 2,500 of the 5,000; the others go on', async () => {
 		const early = await makeIdentity();
 		expect((await send(early, 1, '203.0.113.20')).status).toBe(201);
@@ -236,6 +330,14 @@ describe('witness limits: counting', () => {
 			// A key the witness knows is not held up by it.
 			expect((await send(await knownIdentity(), 1, '203.0.113.34', metered)).status).toBe(201);
 		}
+		// Nor does one key of yesterday that asks again and again once its share is used up.
+		await set('recent-keys', 3500);
+		const recent = await knownIdentity();
+		await db().prepare('UPDATE witness_checkpoints SET received_at = ? WHERE kid = ?').bind(new Date(Date.now() - 86_400_000).toISOString(), recent.kid).run();
+		isRefusal(await send(recent, 1, '203.0.113.36', metered), 'recent_keys');
+		[read, written] = [0, 0];
+		for (let n = 1; n <= 5; n++) isRefusal(await send(recent, n, '203.0.113.36', metered), 'recent_keys');
+		expect([read <= 5, written]).toEqual([true, 0]);
 	});
 
 	it('a key with thousands of paid rows of today costs no more to refuse', async () => {
@@ -245,10 +347,11 @@ describe('witness limits: counting', () => {
 			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id)
 			SELECT ?1, 'paid', n, 'h', '{}', 'sha256:p' || n, 'x', ?2, 'false', '{}', 'x', 'acct' FROM c`).bind(id.kid, `${today()}T00:00:00.000Z`).run();
 		await set(`new:${await hash(ip)}`, 30);
-		const { meta, results } = await db().prepare(witnessSql().countFree).bind(today(), id.kid, await hash(ip)).all();
+		const { meta, results } = await db().prepare(witnessSql().countFree).bind(today(), id.kid, await hash(ip), null, null).all();
 		console.log(`WITNESS_REFUSED_PAID_KEY rows_read=${meta.rows_read}`);
 		expect(results).toEqual([]);
-		expect(meta.rows_read).toBeLessThanOrEqual(60);
+		// CHANGED (round 3): 60 before a key's first 20 rows were also compared with 7 days ago.
+		expect(meta.rows_read).toBeLessThanOrEqual(70);
 		isRefusal(await send(id, 1, ip), 'new_keys_per_address');
 	});
 
@@ -283,18 +386,29 @@ describe('witness limits: counting', () => {
 			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
 			SELECT CASE WHEN n % 2 THEN ?1 ELSE 'other' END, 's', n, 'h', '{}', 'sha256:' || n, 'x', '2026-12-02', 'false', '{}', 'x' FROM c`).bind(old.kid).run();
 		const { countFree, countOne } = witnessSql();
-		const run = async (kid: string, address: string) => { const { meta, results } = await db().prepare(countFree).bind(today(), kid, address).all(); return { read: meta.rows_read, written: meta.rows_written, pools: results.length }; };
+		const recent = await knownIdentity();
+		await db().prepare('UPDATE witness_checkpoints SET received_at = ? WHERE kid = ?').bind(new Date(Date.now() - 86_400_000).toISOString(), recent.kid).run();
+		const run = async (kid: string, ...address: (string | null)[]) => { const { meta, results } = await db().prepare(countFree).bind(today(), kid, address[0], address[1] ?? null, address[2] ?? null).all(); return { read: meta.rows_read, written: meta.rows_written, pools: results.length }; };
 		await run('warm-up', 'a'); // the day's shared rows exist
-		const cost = { known_first: await run(old.kid, 'a'), known: await run(old.kid, 'a'), new_first: await run('k', 'a'), new_later: await run('k', 'a'), new_first_of_address: await run('k2', 'b') };
+		await run(recent.kid, 'a', '56', '48');
+		await run('warm-up-6', 'a', '56', '48');
+		const cost = {
+			known_first: await run(old.kid, 'a'), known: await run(old.kid, 'a'), recent: await run(recent.kid, 'a'), new_first: await run('k', 'a'), new_later: await run('k', 'a'), new_first_of_address: await run('k2', 'b'),
+			v6_known: await run(old.kid, 'a', '56', '48'), v6_recent: await run(recent.kid, 'a', '56', '48'), v6_new_first: await run('k6', 'a', '56', '48'), v6_new_later: await run('k6', 'a', '56', '48'), v6_all_first: await run('k7', 'c', '56b', '48b'),
+		};
 		await set('anon', 5000);
 		const refused = await run('k3', 'a');
 		await db().prepare(countOne).bind(today(), 'acct', 10).run();
 		const one = (await db().prepare(countOne).bind(today(), 'acct', 10).run()).meta;
 		console.log(`WITNESS_COUNT_COST ${JSON.stringify({ ...cost, refused, account: { read: one.rows_read, written: one.rows_written } })}`);
-		expect([cost.known_first.written, cost.known.written, cost.new_first.written, cost.new_later.written, cost.new_first_of_address.written]).toEqual([4, 3, 8, 4, 10]);
+		expect(Object.fromEntries(Object.entries(cost).map(([k, c]) => [k, c.written]))).toEqual({
+			known_first: 4, known: 3, recent: 4, new_first: 8, new_later: 4, new_first_of_address: 10,
+			v6_known: 5, v6_recent: 6, v6_new_first: 11, v6_new_later: 6, v6_all_first: 16,
+		});
 		expect(refused).toMatchObject({ written: 0, pools: 0 });
 		expect(one.rows_written).toBe(1);
-		for (const c of [...Object.values(cost), refused]) expect(c.read).toBeLessThanOrEqual(40);
+		// CHANGED (round 3): 40 before the /56, the /48 and the keys of the last 7 days were counted.
+		for (const c of [...Object.values(cost), refused]) expect(c.read).toBeLessThanOrEqual(70);
 		expect(one.rows_read).toBeLessThanOrEqual(4);
 	});
 });
@@ -407,6 +521,27 @@ describe('witness limits: reading', () => {
 		expect(asked).toBe(5_002);
 	});
 
+	// The alarm on rows read (watchdog_witness_store) goes by this figure; the list of receipts is in watchdog.spec.ts.
+	it('the rows of the list of batches, and those of counting a free checkpoint, are in the day\'s figure for the alarm', async () => {
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100) INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, through_rowid, created_at) SELECT n, '{}', 's', 1, '', n, 'x' FROM c`).run();
+		await db().prepare(`INSERT INTO witness_anchor_ots (batch, status, bitcoin_heights, created_at, updated_at) SELECT batch, 'pending', '[]', 'x', 'x' FROM witness_anchors`).run();
+		for (let i = 0; i < 11; i++) expect((await get('/v1/witness/anchors', '203.0.113.47')).status).toBe(200);
+		expect((await usage())['rows-read']).toBeGreaterThanOrEqual(2_000);
+		await db().prepare('DELETE FROM witness_usage').run();
+		clearWitnessSchemaCache();
+		const id = await makeIdentity();
+		for (let n = 1; n <= 70; n++) expect((await send(id, n, '203.0.113.47')).status).toBe(201);
+		expect((await usage())['rows-read']).toBeGreaterThanOrEqual(2_000);
+	});
+
+	it('the /64s of one IPv6 /48 share the 400,000: one person has 65,536 of them', async () => {
+		await fill('gate', 600);
+		await set(`read:${await hash('2001:db8:55::/48')}`, 399_999);
+		expect((await get(listOf('gate'), '2001:db8:55:1::1')).status).toBe(200);
+		isRefusal(await get(listOf('gate'), '2001:db8:55:ff02::1'), 'address_reads');
+		expect((await get(listOf('gate'), '2001:db8:56:1::1')).status).toBe(200);
+	});
+
 	it('the spec and OpenAPI state it', async () => {
 		const [doc, api] = [(await get('/v1/witness/spec', '203.0.113.44')).body, (await get('/openapi.json', '203.0.113.44')).body];
 		expect(doc.query.daily_reads).toContain('400,000 rows');
@@ -420,14 +555,14 @@ describe('witness limits: what is served about them', () => {
 		const get = async (path: string, init?: RequestInit) => { const ctx = createExecutionContext(); const r = await worker.fetch(new Request(`http://example.com${path}`, init), asEnv, ctx); await waitOnExecutionContext(ctx); return r.text(); };
 		const doc = JSON.parse(await get('/v1/witness/spec'));
 		const api = JSON.parse(await get('/openapi.json'));
-		const codes = ['log_key', 'address', 'new_keys_per_address', 'new_keys', 'all_free'];
+		const codes = ['log_key', 'address', 'network', 'new_keys_per_address', 'new_keys_per_network', 'new_keys', 'recent_keys', 'all_free'];
 		expect(Object.keys(doc.submit.limits)).toEqual(codes);
 		expect(api.paths[PATH].post.responses['429'].content['application/json'].schema.properties.limit.enum).toEqual(codes);
-		for (const n of ['600', '1,200', '30 ', '2,500', '5,000']) {
+		for (const n of ['600', '1,200', '30 ', '1,800', '2,500', '3,500', '5,000']) {
 			expect(doc.submit.daily_cap, n).toContain(n);
 			expect(await get('/llms.txt'), n).toContain(n);
 		}
 		expect(doc.submit.client_address).toContain('keyed hash that changes every UTC day');
-		expect(JSON.parse(await get('/v5/pricing')).tiers.find((t: { id: string }) => t.id === 'witness_free')).toMatchObject({ per_address_per_day: 1200, new_log_keys_per_address_per_day: 30, safety_limit_for_new_log_keys_per_day: 2500 });
+		expect(JSON.parse(await get('/v5/pricing')).tiers.find((t: { id: string }) => t.id === 'witness_free')).toMatchObject({ per_address_per_day: 1200, new_log_keys_per_address_per_day: 30, safety_limit_for_new_log_keys_per_day: 2500, safety_limit_for_log_keys_of_the_last_7_days_per_day: 3500 });
 	});
 });

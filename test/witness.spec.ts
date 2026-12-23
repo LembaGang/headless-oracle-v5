@@ -1192,7 +1192,7 @@ describe('witness: each anonymous log key has its own free allowance, under one 
 		expect(res.status).toBe(429);
 		const body = await res.json() as Record<string, unknown>;
 		expect(body.error).toBe('quota_exceeded');
-		expect(body.message).toBe("This log key's free allowance of 600 new checkpoints per UTC day is used. It resets at 00:00 UTC.");
+		expect(body.message).toBe("This log key's free allowance of 600 new checkpoints per UTC day is used. It resets at 00:00 UTC. Nothing was stored for this checkpoint; the next receipt covers it.");
 		expect(body.upgrade).toMatchObject({ plans: [{ plan: 'custody_90d' }, { plan: 'custody_1y' }] });
 		const now = new Date();
 		const toMidnight = (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000;
