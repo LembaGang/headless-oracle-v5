@@ -1,0 +1,124 @@
+name: MCP Registry, old entry (on demand)
+
+# One run puts the market-hours service's entries in the official MCP Registry right:
+#   1. publishes packages/headless-oracle-mcp/server.json 1.0.4: the entry that names the npm package
+#      also gets the service's present address, https://headlessoracle.com/mcp;
+#   2. hides both versions of io.github.LembaGang/headless-oracle. The one marked latest points to an
+#      old workers.dev address. The other says "sse": on that transport the service only sends its
+#      address and closes the connection.
+# "undo" shows those two again. Version 1.0.4 stays: a published version can't be edited.
+#
+# It runs ONLY when started by hand on main with the confirm box filled, and touches the registry
+# only, not the service. No secret: GitHub proves the repository's owner to the registry (OIDC), which
+# allows names under io.github.LembaGang/ only. A stopped run can be started again.
+#
+# Two jobs on purpose. `check` has no identity. `registry` has it, and runs one program: the registry's
+# own publisher, which is the file whose SHA-256 stands below and whose signature `check` verified.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type tidy to do it, or undo to show the old entry again'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+env:
+  # Raise the two together.
+  PUBLISHER_VERSION: v1.8.28
+  PUBLISHER_SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
+  ARCHIVE: mcp-publisher_linux_amd64.tar.gz
+  RELEASES: https://github.com/modelcontextprotocol/registry/releases/download
+  REGISTRY: https://registry.modelcontextprotocol.io/v0.1/servers
+  ENTRY: packages/headless-oracle-mcp/server.json
+  OLD: io.github.LembaGang/headless-oracle
+
+jobs:
+  check:
+    name: Refuse unless all is ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Refuse unless confirmed, on main
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ github.ref }}
+        run: |
+          case "$CONFIRM" in tidy|undo) ;; *) echo "::error::Nothing done: the confirm input must be tidy or undo."; exit 1 ;; esac
+          [ "$REF" = "refs/heads/main" ] || { echo "::error::Nothing done: run this from main, not $REF."; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Refuse unless the address in the new entry answers as an MCP server
+        if: inputs.confirm == 'tidy'
+        run: |
+          set -euo pipefail
+          url=$(jq -er '.remotes[0].url' "$ENTRY")
+          curl -fsS -X POST "$url" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"registry-check","version":"1"}}}' \
+            | jq -e '.result.serverInfo.name'
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Refuse unless the publisher is the file named here, signed by the registry's own release
+        run: |
+          set -euo pipefail
+          curl -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE" -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE.sigstore.json"
+          echo "$PUBLISHER_SHA256  $ARCHIVE" | sha256sum --check
+          cosign verify-blob --bundle "$ARCHIVE.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$ARCHIVE"
+
+  registry:
+    name: Change the registry
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # the registry's sign-in; no other permission but reading the code
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Get the publisher
+        run: |
+          set -euo pipefail
+          curl -fsSLO "$RELEASES/$PUBLISHER_VERSION/$ARCHIVE"
+          echo "$PUBLISHER_SHA256  $ARCHIVE" | sha256sum --check
+          tar xzf "$ARCHIVE" mcp-publisher
+
+      - run: ./mcp-publisher login github-oidc
+
+      - name: Publish the corrected entry, then hide the old name
+        if: inputs.confirm == 'tidy'
+        run: |
+          set -euo pipefail
+          name=$(jq -r .name "$ENTRY"); version=$(jq -r .version "$ENTRY")
+          there=$(curl -fsS "$REGISTRY/${name/\//%2F}/versions?include_deleted=true" | jq --arg v "$version" 'any(.servers[]; .server.version == $v)')
+          if [ "$there" = "true" ]; then
+            echo "$version is there already, from an earlier run."
+          else
+            ./mcp-publisher validate "$ENTRY"
+            ./mcp-publisher publish "$ENTRY"
+          fi
+          ./mcp-publisher status --status deleted --all-versions --yes --message "Moved to $name" "$OLD"
+
+      - name: Show the old name again
+        if: inputs.confirm == 'undo'
+        run: ./mcp-publisher status --status active --all-versions --yes "$OLD"
+
+      - name: Show what the registry says now
+        if: always()
+        run: |
+          curl -fsS "$REGISTRY?search=LembaGang&include_deleted=true" | jq '.servers[] | {name: .server.name, version: .server.version, remotes: .server.remotes, state: ._meta["io.modelcontextprotocol.registry/official"]}' | tee -a "$GITHUB_STEP_SUMMARY"
