@@ -6644,7 +6644,7 @@ const WITNESS_SPEC_DOC = {
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
-		'It does not attest who owns the key, nor that the records are true.',
+		'It does not attest who owns the key, that the records are true, nor that every action was recorded.',
 	base_url: 'https://api.headlessoracle.com',
 	base_url_note: 'https://api.headlessoracle.com and https://headlessoracle.com serve the same /v1/witness/* paths.',
 	unknown_fields: 'A verifier accepts members it does not know in a receipt, a batch statement or a key handover if their values are strings, and includes them in the signature check. A change that an older verifier must not overlook gets a new type.',
@@ -6793,7 +6793,7 @@ const WITNESS_SPEC_DOC = {
 			session_id:        'The checkpoint\'s session_id.',
 			count:             'The checkpoint\'s count as a decimal string.',
 			last_entry_hash:   'The checkpoint\'s last_entry_hash.',
-			checkpoint_ts:     'The checkpoint\'s ts.',
+			checkpoint_ts:     'The checkpoint\'s ts: the sender\'s own time. The witness checks its form only; received_at is the witness\'s time.',
 			checkpoint_sha256: 'sha256:<lowercase hex SHA-256 over the UTF-8 JCS bytes of the full signed checkpoint, sig included>',
 			fork:              '"true" or "false", set on a best-effort basis at issue time. It is not the detection mechanism; comparing receipts is.',
 			public_key_id:     'The id of the key that signed it: for a witness log\'s receipt that of the witness\'s own key, first witness_2026_v1; for every other the Headless Oracle key, currently key_2026_v1 (see keys).',
@@ -6875,9 +6875,10 @@ const WITNESS_SPEC_DOC = {
 		does_not_show: 'That the witness returned every receipt it issued, or that received_at is exact: the block shows only that the receipt is not newer than it. Bitcoin shows only that a receipt existed before the block, so a receipt whose received_at is much older than its batch must not be read as proof of the older date.',
 	},
 	honest_limits: {
-		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key, except that once its batch is confirmed in Bitcoin (see anchors) it is also shown to have existed before that block. It does not prove who controls the key, that the records are true, or that they were written at the times they carry.',
+		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key, except that once its batch is confirmed in Bitcoin (see anchors) it is also shown to have existed before that block. It does not prove who controls the key, that the records are true, that every action was recorded, or that they were written at the times they carry.',
 		what_it_adds: 'A cut-off tail, or a rewrite by the key holder (edit, delete or reorder, then re-sign and re-link), of any history up to the last witnessed checkpoint, made after that checkpoint was witnessed, is detected when the chain is compared with the witness\'s receipts. Edits, reordering, and deletions other than cutting off the tail, made by anyone without the signing key, are already detected by the chain and its signatures, with no witness. Cutting off the tail is not detected by the chain alone, whoever does it.',
 		does_not_detect: [
+			'An action, or a whole run, that was never written to the log. Compare the number of records with a second source, such as the payment provider\'s list or the scheduler\'s.',
 			'Records after the last witnessed checkpoint, which can be cut off or rewritten undetectably.',
 			'A history rewritten before it was first witnessed (compare received_at with the records\' ts: that gap is the exposure window).',
 			'A session the operator never presents, because the verifier looks up only the session_id of the chain it was given, and a rewrite under a new session_id or a new key starts with no receipts.',
@@ -8784,6 +8785,7 @@ const HO_RECORD_LIMITS = [
 	`witness_distinct_keys_excluding_ho leaves out only the record's own witness key, so keys Headless Oracle runs for its own examples count in it: the record of 2026-10-09 counts two such keys. witness_distinct_keys_outside_ho, which records carry from the first record built after ho_operated_witness_keys was added to https://headlessoracle.com/record, leaves out the record's own witness key, every key in that list, and every checkpoint whose session_id begins with "${HO_OWN_SESSION_PREFIX}", whoever sent it.`,
 	'A timestamp proof is pending until the calendars commit it to Bitcoin; a proof becomes a Bitcoin attestation once the calendars confirm it, usually within hours. A pending proof rests on the calendars\' word.',
 	`MCP counts begin on ${HO_RECORD_MCP_FIRST_DAY}. A client is counted by the name it sends on initialize, hashed; clients that never send initialize are not counted, and two clients sending one name count once.`,
+	'A key is not a customer or an operator: anyone can make any number of keys, and the witness does not check who holds one.',
 	'Revenue, purchases and anything about named customers are not in the record.',
 ];
 
@@ -10856,10 +10858,10 @@ function longDate(iso: string): string {
 }
 
 // H3b (2026-10-04): the H3a wording overclaimed. A cut-off tail after the last
-// witnessed checkpoint is NOT detected (spec does_not_detect[0]), and the
+// witnessed checkpoint is NOT detected (spec does_not_detect[1]), and the
 // offline check against a sidecar trusts the operator. The Lead's exact text.
 const CHIRINDO_SUMMARY =
-	'Chirindo signs each agent action into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
+	'Chirindo signs each agent action that passes through it into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
 	'If the log is later cut short, or rewritten by the key holder, anywhere up to the last witnessed checkpoint, comparing it with the witness receipts shows it; records after the last witnessed checkpoint are not covered. ' +
 	'The check that does not depend on the operator queries the witness directly.';
 
@@ -13566,7 +13568,7 @@ const OPENAPI_SPEC = {
 					session_id:        { type: 'string' },
 					count:             { type: 'string', description: 'Decimal string.' },
 					last_entry_hash:   { type: 'string' },
-					checkpoint_ts:     { type: 'string' },
+					checkpoint_ts:     { type: 'string', description: 'The sender\'s own time; the witness checks its form only.' },
 					checkpoint_sha256: { type: 'string', description: 'sha256:<hex> over the JCS bytes of the full signed checkpoint, sig included.' },
 					fork:              { type: 'string', enum: ['true', 'false'], description: 'Best effort at issue time; detect forks by comparing receipts.' },
 					public_key_id:     { type: 'string' },
@@ -13709,7 +13711,7 @@ const OPENAPI_SPEC = {
 				tags:        ['Audit'],
 				summary:     'Submit a signed chain checkpoint to the witness',
 				description: 'Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ' +
-					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key or that the records are true. ' +
+					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key, that the records are true, or that every action was recorded. ' +
 					'Checks run in order and fail closed with 400 on the first failure: bad_request, unknown_log_version, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch, bad_signature. ' +
 					'A witness log\'s checkpoint (session_id begins with "wl1-") gets a receipt only if it extends the latest one signed for that log: every one after the first carries consistency, an RFC 6962 consistency proof from the latest count. Otherwise 409, or 422 for a proof that is wrong, with the latest receipt. ' +
 					'checkpoint.sig is base64url without padding (86 chars), never hex. A checkpoint\'s identity is (kid, session_id, count, last_entry_hash): a new identity returns 201, a stored one returns 200 with the stored receipt. ' +

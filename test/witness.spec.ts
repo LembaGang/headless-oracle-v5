@@ -791,7 +791,7 @@ describe('witness: GET /v1/witness/spec', () => {
 			'checkpoint_ts', 'checkpoint_sha256', 'fork', 'public_key_id',
 		]);
 		expect(doc.receipt.signing).toBe('All fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. For a flat object whose values are all strings these bytes are identical to RFC 8785 JCS, so a verifier may use either.');
-		expect(doc.honest_limits.does_not_detect.length).toBe(5);
+		expect(doc.honest_limits.does_not_detect.length).toBe(6);
 		expect(doc.version).toBe('witness-spec/0.7');
 		// CHANGED (0.7, per-key allowance): was "Once 2,000 (a launch limit".
 		expect(doc.submit.daily_cap).toContain('each kid can store 600 new checkpoints per UTC day');

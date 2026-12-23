@@ -20597,7 +20597,7 @@ describe('H3a: agent-facing surfaces lead with Chirindo', () => {
 describe('H3b: corrected Chirindo summary and npm caveat', () => {
 	// Written out independently of the source constant, on purpose: a test that
 	// read CHIRINDO_SUMMARY would pass whatever the constant said.
-	const SUMMARY = 'Chirindo signs each agent action into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
+	const SUMMARY = 'Chirindo signs each agent action that passes through it into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
 		'If the log is later cut short, or rewritten by the key holder, anywhere up to the last witnessed checkpoint, comparing it with the witness receipts shows it; records after the last witnessed checkpoint are not covered. ' +
 		'The check that does not depend on the operator queries the witness directly.';
 	// B-482: the sentence is written out here; only the version comes from the
