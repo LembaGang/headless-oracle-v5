@@ -2782,13 +2782,10 @@ const REFEREE_PRICES = {
 	custody_1y:        { price_id: 'pri_01m22wfjtbnhjyws9ctabxhvp4', minor_units:  19900, currency: 'USD', cycle: { interval: 'month', frequency: 1 } },
 } as const;
 
-// The introductory window every one of the six carries in its Paddle
-// custom_data as `introductory_until`. Nothing read that field, so on
-// 1 January 2027 all six would have gone on charging the introductory amount
-// and the only thing that would notice is someone remembering. A dated
-// tripwire in the suite replaces the remembering — see the test named
-// "DATED TRIPWIRE".
-const REFEREE_INTRODUCTORY_UNTIL = '2026-12-31';
+// No introductory window. Until the end of 2026 the six prices were announced
+// as introductory until 31 December 2026; the word was then dropped and the
+// amounts stayed. null says so on every surface that carries the field.
+const REFEREE_INTRODUCTORY_UNTIL = null;
 
 type RefereeService = keyof typeof REFEREE_PRICES;
 
@@ -2850,7 +2847,7 @@ const REFEREE_INTAKE_URL = 'https://headlessoracle.com/v5/referee/intake';
 // anything quoted it.
 function refereePricingBlock(): Record<string, unknown> {
 	return {
-		introductory:       true,
+		introductory:       false,
 		introductory_until: REFEREE_INTRODUCTORY_UNTIL,
 		neutrality:         REFEREE_NEUTRALITY_RULE,
 		intake_url:         REFEREE_INTAKE_URL,
@@ -2969,7 +2966,7 @@ async function recordRefereePurchase(
 // Test seam, matching planPrices().
 export function refereePrices(): {
 	prices: typeof REFEREE_PRICES;
-	introductory_until: string;
+	introductory_until: string | null;
 	amount: (service: RefereeService) => string;
 } {
 	return { prices: REFEREE_PRICES, introductory_until: REFEREE_INTRODUCTORY_UNTIL, amount: refereePriceAmount };
@@ -9451,13 +9448,6 @@ function wholeUsd(minorUnits: number): string {
 	return `$${(minorUnits / 100).toLocaleString('en-US')}`;
 }
 
-// '2026-12-31' -> '31 December 2026', without a timezone conversion.
-function longDate(iso: string): string {
-	const [y, m, d] = iso.split('-').map(Number);
-	const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-	return `${d} ${months[m - 1]} ${y}`;
-}
-
 // H3b (2026-10-04): the H3a wording overclaimed. A cut-off tail after the last
 // witnessed checkpoint is NOT detected (spec does_not_detect[0]), and the
 // offline check against a sidecar trusts the operator. The Lead's exact text.
@@ -9479,11 +9469,9 @@ const CHIRINDO_LIMITS = `${WITNESS_SPEC_DOC.purpose} ${WITNESS_SPEC_DOC.honest_l
 // ai-plugin.json, /skill.md).
 const CHIRINDO_LEAD = `Chirindo by Headless Oracle: evidence for AI agents. ${CHIRINDO_SUMMARY} ${CHIRINDO_LIMITS}`;
 
-const CHIRINDO_INTRO_UNTIL = longDate(REFEREE_INTRODUCTORY_UNTIL);
-
 const CHIRINDO_PLANS_MD = `- Free: anonymous checkpoints from a shared pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, shared by every anonymous caller. Once it is used up, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
-- Evidence Starter: ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day. Plan id custody_90d. Introductory until ${CHIRINDO_INTRO_UNTIL}.
-- Evidence: ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day. Plan id custody_1y. Introductory until ${CHIRINDO_INTRO_UNTIL}.
+- Evidence Starter: ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day. Plan id custody_90d.
+- Evidence: ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day. Plan id custody_1y.
 - Evidence pilot for a team in its audit window: $${EVIDENCE_PILOT_USD.toLocaleString('en-US')} fixed, scope agreed by conversation. Write to ${CONTACT_EMAIL}.
 - Buy: POST https://headlessoracle.com/v5/checkout with {"plan":"custody_90d"} or {"plan":"custody_1y"}. The response carries a hosted payment url (a person pays by card) and a claim_token. After payment, POST https://headlessoracle.com/v5/claim with {"claim_token":"<token>"} returns the key, for 24 hours. If no key appears, write to ${CONTACT_EMAIL} with the transaction ID from your Paddle receipt. Send the key as Authorization: Bearer <key> on POST ${WITNESS_SUBMIT_URL}.
 - Machine-readable prices: https://headlessoracle.com/v5/pricing`;
@@ -11372,7 +11360,7 @@ const AGENT_JSON = {
 		{
 			id:          'buy_evidence_plan',
 			name:        'Buy an Evidence plan (own Witness key)',
-			description: `Evidence Starter ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month (${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day, plan custody_90d) or Evidence ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month (${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} per day, plan custody_1y), introductory until ${CHIRINDO_INTRO_UNTIL}. Returns a hosted payment url (a person pays by card) and a claim_token; after payment POST /v5/claim with the claim_token returns the key for 24 hours. If no key appears, write to ${CONTACT_EMAIL} with the transaction ID from your Paddle receipt.`,
+			description: `Evidence Starter ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month (${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day, plan custody_90d) or Evidence ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month (${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} per day, plan custody_1y). Returns a hosted payment url (a person pays by card) and a claim_token; after payment POST /v5/claim with the claim_token returns the key for 24 hours. If no key appears, write to ${CONTACT_EMAIL} with the transaction ID from your Paddle receipt.`,
 			endpoint:    'https://headlessoracle.com/v5/checkout',
 			method:      'POST',
 			auth:        false,

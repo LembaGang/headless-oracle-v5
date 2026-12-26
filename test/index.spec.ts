@@ -2578,7 +2578,7 @@ describe('GET /v5/pricing', () => {
 		const referee = body.referee as Record<string, unknown>;
 		expect(referee).toBeDefined();
 
-		expect(referee.introductory).toBe(true);
+		expect(referee.introductory).toBe(false);
 		expect(referee.introductory_until).toBe(refereePrices().introductory_until);
 		expect(referee.intake_url).toBe('https://headlessoracle.com/v5/referee/intake');
 		expect(referee.programmes).toBe('by invoice after a conversation; write to mike@headlessoracle.com with the subject Programme');
@@ -19275,47 +19275,6 @@ describe('referee prices are derived from one constant', () => {
 			}
 		}
 	});
-
-	it('B-145 DATED TRIPWIRE — INTENDED TO GO RED ON 2027-01-01: the referee introductory window has not expired', () => {
-		// THIS IS NOT A BUG WHEN IT FAILS. It is the point of the test.
-		//
-		// Every one of the six prices carries introductory_until: "2026-12-31"
-		// in its Paddle custom_data, and NOTHING read that field. On 1 January
-		// 2027 all six would go on charging the introductory amount and the only
-		// thing that would notice is someone remembering. A red suite is a
-		// better memory than a person.
-		//
-		// Deliberately real wall-clock time, not vi.setSystemTime: a tripwire
-		// that fires against a mocked clock never fires at all.
-		const R2 = refereePrices();
-		const until = new Date(`${R2.introductory_until}T23:59:59Z`);
-		const now   = new Date();
-		expect(
-			now.getTime() <= until.getTime(),
-			[
-				'',
-				`REFEREE_INTRODUCTORY_UNTIL (${R2.introductory_until}) has passed, and the six referee`,
-				'prices in REFEREE_PRICES still carry their INTRODUCTORY amounts:',
-				...(Object.keys(R2.prices) as Array<keyof typeof R2.prices>)
-					.map((k) => `  ${k}  $${R2.amount(k)}  ${R2.prices[k].price_id}`),
-				'',
-				'This test is a deliberate dated tripwire and it has done its job.',
-				'There are exactly two ways out, and both are decisions, not edits:',
-				'',
-				'  1. EXTEND — on a Lead ruling, move REFEREE_INTRODUCTORY_UNTIL in',
-				'     src/index.ts forward, AND update introductory_until in each of',
-				'     the six prices\' custom_data in Paddle so the two agree.',
-				'',
-				'  2. SUCCEED — publish successor prices in Paddle at the standard',
-				'     amounts, replace the six lines in REFEREE_PRICES with them, and',
-				'     clear the introductory flag: drop REFEREE_INTRODUCTORY_UNTIL and',
-				'     this test together, in the same commit.',
-				'',
-				'Do NOT silence this by deleting the assertion and leaving the prices.',
-				'',
-			].join('\n'),
-		).toBe(true);
-	});
 });
 
 // B-224c: the claim class removed by B-224, B-224b and B-224c must not return on any
@@ -20372,8 +20331,8 @@ describe('H3a: agent-facing surfaces lead with Chirindo', () => {
 		const byId = new Map(body.tiers.map((t) => [t.id as string, t]));
 		expect(byId.get('witness_free')).toMatchObject({ plan: null, price_usd: 0, interval: null, checkpoints_per_day: 2000, introductory_until: null });
 		expect(String(byId.get('witness_free')!.provision)).toContain('https://api.headlessoracle.com/v1/witness/checkpoints');
-		expect(byId.get('evidence_starter')).toMatchObject({ plan: 'custody_90d', price_usd: 49, interval: 'month', checkpoints_per_day: 1000, introductory_until: '2026-12-31' });
-		expect(byId.get('evidence')).toMatchObject({ plan: 'custody_1y', price_usd: 199, interval: 'month', checkpoints_per_day: 3000, introductory_until: '2026-12-31' });
+		expect(byId.get('evidence_starter')).toMatchObject({ plan: 'custody_90d', price_usd: 49, interval: 'month', checkpoints_per_day: 1000, introductory_until: null });
+		expect(byId.get('evidence')).toMatchObject({ plan: 'custody_1y', price_usd: 199, interval: 'month', checkpoints_per_day: 3000, introductory_until: null });
 		for (const id of ['evidence_starter', 'evidence']) expect(String(byId.get(id)!.provision)).toContain('POST /v5/checkout');
 	});
 

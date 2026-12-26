@@ -384,20 +384,16 @@ quotes its own pattern. Note what the served-surface test does **not** cover: `d
 `PLAN_PRICES.protocol` is $500/month, so amounts colliding with a plan price are
 skipped there and only the price-id half covers them.
 
-### The referee introductory tripwire — fires 2027-01-01 (2026-09-09, `2c89d71`)
+### The referee introductory window — closed at the end of 2026
 
-`REFEREE_INTRODUCTORY_UNTIL = '2026-12-31'` mirrors the `introductory_until`
-each of the six prices carries in its Paddle `custom_data`, which **nothing
-read**. The test named `B-145 DATED TRIPWIRE — INTENDED TO GO RED ON 2027-01-01`
-runs against real wall-clock time, not `vi.setSystemTime` — a tripwire that
-fires against a mocked clock never fires at all.
-
-**A red suite on 1 January 2027 is the intended behaviour, not a bug.** The
-failure message names the constant, the date, all six prices, and the two ways
-out: extend the date on a Lead ruling (in source **and** in Paddle, so the two
-agree), or publish successor prices and drop the flag and the test together.
-Silencing it by deleting the assertion and leaving the prices is the one
-response that removes the thing that found the problem.
+Until 31 December 2026 the six referee prices were announced as introductory.
+The word was then dropped and the amounts stayed, on the founder's ruling:
+`REFEREE_INTRODUCTORY_UNTIL` is `null`, `/v5/pricing` says `introductory: false`,
+and the dated tripwire test (`B-145`, `2c89d71`), which existed to force that
+decision, went with it in the same commit. `check:prices` in headless-oracle-web
+still compares the field, so if either side gives a date again, both must.
+The prices' own `custom_data` in Paddle may still carry the old
+`introductory_until`; nothing in this repository reads it.
 
 ### B-169 — an unreadable body sells nothing (2026-09-10)
 
