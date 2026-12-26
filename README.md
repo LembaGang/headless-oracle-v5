@@ -1,5 +1,7 @@
 # Headless Oracle
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-lembagang-headless-oracle-v5-6b11fbab/badge.svg)](https://www.tensorblock.co/mcp/servers/github-lembagang-headless-oracle-v5-6b11fbab)
+
 Ed25519-signed market-state attestations for 28 global exchanges.
 
 ## What It Does
