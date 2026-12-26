@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
 
 export default defineWorkersConfig({
@@ -24,7 +25,12 @@ export default defineWorkersConfig({
 					// runtime and, on Windows, holds the object's SQLite file open while
 					// isolated storage is reset (EBUSY, 2026-12-18). Its alarm handler is
 					// tested directly instead.
-					bindings: { TRIAL_COUNTER_NO_ALARM: '1' },
+					bindings: {
+						TRIAL_COUNTER_NO_ALARM: '1',
+						// The witness's own signing key: a new one for each run, never written down.
+						WITNESS_LOG_PRIVATE_KEY: randomBytes(32).toString('hex'),
+						WITNESS_LOG_KEY_ID: 'witness_test_v1',
+					},
 					outboundService: (request: Request) => {
 						if (process.env.HO_TEST_LOG_OUTBOUND) console.error(`[test-outbound-blocked] ${request.method} ${new URL(request.url).host}`);
 						return new Response('blocked: the unit suite has no network (vitest.config.mts)', { status: 503 });

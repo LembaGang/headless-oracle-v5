@@ -37,12 +37,13 @@ function b64u(bytes: Uint8Array): string {
 	return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// The anonymous witness pool used up for today (the cap is 2,000).
+// The limit over all anonymous witness callers reached for today.
+// CHANGED (0.7, per-key allowance): it is 5,000, was 2,000.
 async function witnessPoolUsedUp(): Promise<void> {
 	clearWitnessSchemaCache();
 	await fetchW(`/v1/witness/checkpoints?kid=${'A'.repeat(43)}&session_id=x`);
 	await env.WITNESS_DB!.prepare('INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?) ON CONFLICT (day, pool) DO UPDATE SET n = excluded.n')
-		.bind(new Date().toISOString().slice(0, 10), 'anon', 2000).run();
+		.bind(new Date().toISOString().slice(0, 10), 'anon', 5000).run();
 }
 
 // A validly signed checkpoint from a fresh key, so the request reaches the pool.

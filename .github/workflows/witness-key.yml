@@ -1,0 +1,109 @@
+name: Make the witness signing key (on demand, once)
+
+# Makes the key that signs the receipts of witness logs and the batch statements,
+# and stores it as the worker's secrets WITNESS_LOG_PRIVATE_KEY and
+# WITNESS_LOG_KEY_ID. Run once, before the deploy of witness-spec/0.7. It runs
+# ONLY when started by hand on main with the confirm box set to "witness-key".
+#
+# The private half is made in the memory of one process on this runner and goes to
+# Cloudflare through a pipe to the repository's locked wrangler. It is in no log,
+# file, step output, artifact or environment variable, and nobody can read it back:
+# if it is lost, the key pledged offline takes over (OPERATOR_RUNBOOK.md section 12).
+# Only the public half and its id are printed, for the chirindo package to pin.
+#
+# On the machine that makes the key only scripts/make-witness-key.mjs and that wrangler run: the
+# packages' install scripts are off, and the rehearsal has a machine of its own.
+#
+# It refuses when the secret exists already: a key in use is changed by a signed
+# handover, never replaced.
+#
+# `wrangler secret put` makes a new version of the live worker with the same code
+# and serves it at once. Hence deploy.yml's credentials, checks and concurrency group.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type witness-key to make the key and store it in production'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy-headless-oracle-v5
+  cancel-in-progress: false
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    name: Rehearse against a stand-in (no credentials)
+    timeout-minutes: 15
+
+    steps:
+      - name: Refuse unless confirmed and on main
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$CONFIRM" != "witness-key" ]; then
+            echo "::error::No key made: the confirm input must be witness-key (it was something else)."
+            exit 1
+          fi
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::No key made: this runs on main only, not on $REF."
+            exit 1
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # No dependency cache here: only what package-lock.json names, from the registry.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install dependencies, without their scripts
+        run: npm ci --ignore-scripts
+
+      - name: Rehearse against a stand-in for Cloudflare (no credentials)
+        run: node scripts/test-make-witness-key.mjs
+
+  make-key:
+    needs: rehearse
+    runs-on: ubuntu-latest
+    name: Make the key and store it
+    timeout-minutes: 15
+
+    steps:
+      - name: Refuse when a credential is missing
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          TOKEN_ID_PIN: ${{ vars.CLOUDFLARE_DEPLOY_TOKEN_ID }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ] || [ "$HAS_ACCOUNT" != "true" ] || [ -z "$TOKEN_ID_PIN" ]; then
+            echo "::error::No key made: deploy.yml's secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID and its variable CLOUDFLARE_DEPLOY_TOKEN_ID must be set."
+            exit 1
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # No dependency cache here: only what package-lock.json names, from the registry.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install dependencies, without their scripts
+        run: npm ci --ignore-scripts
+
+      - name: Make the key and store it
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN_ID_PIN: ${{ vars.CLOUDFLARE_DEPLOY_TOKEN_ID }}
+        run: node scripts/make-witness-key.mjs

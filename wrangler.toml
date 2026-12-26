@@ -67,8 +67,13 @@ PUBLIC_KEY_ID = "key_2026_v1"
 CURRENT_TERMS_VERSION = "v5.0-2026"
 # Launch date for /v5/traction days_live counter. Update if the worker is re-launched.
 LAUNCH_DATE = "2026-03-10T08:00:00Z"
+# The SHA-256 ("sha256:<hex>") of the witness key kept offline, the same value the chirindo
+# package pins as next. Needed for the first change of the witness's key, and never changed
+# after that. The witness's keys themselves (WITNESS_LOG_*) are secrets: a variable of the
+# same name here would delete them at the next deploy.
+WITNESS_FIRST_PLEDGE_SHA256 = ""
 # Auto-updated by scripts/sync-test-count.sh after test runs.
-TEST_COUNT = "2462"
+TEST_COUNT = "2617"
 # Nasdaq Trader RSS is the CONSOLIDATED US halt feed: it carries NASDAQ-,
 # NYSE-, NYSE American-, NYSE Arca-listed halts, distinguished by the
 # <ndaq:Market> element on each <item>. Free, no auth, no API key.

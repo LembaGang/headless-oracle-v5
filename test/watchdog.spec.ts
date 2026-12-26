@@ -62,6 +62,8 @@ async function seedCheckpoint(kid: string, ageHours: number): Promise<void> {
 	const at = new Date(NOW.getTime() - ageHours * 3_600_000).toISOString();
 	await env.WITNESS_DB!.prepare(`INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
 		VALUES (?, ?, 1, 'h', '{}', 'sha256:x', 'x', ?, 'false', '{}', ?)`).bind(kid, `ho-m1-${ageHours}`, at, at).run();
+	// The batch job has taken it (witness spec v0.7), so only its age is on test here.
+	await env.WITNESS_DB!.prepare(`INSERT OR IGNORE INTO witness_anchor_leaves (checkpoint_sha256, batch, leaf_index) VALUES ('sha256:x', 1, 0)`).run();
 }
 
 async function failedSteps(): Promise<Array<{ step: string; message: string }>> {
@@ -249,6 +251,55 @@ describe('B-438 T2: the watchdog', () => {
 		expect(rule).toContain('over 3 hours');
 		expect(rule).toContain('watchdog_mailpoller');
 		expect(rule).toContain('not that state was saved or mail relayed');
+	});
+
+	it('the witness store over 350 MB or 2.5 million rows read in a day names watchdog_witness_store; the figures go in the mail only', async () => {
+		await seedCheckpoint(M1_KID, 1);
+		await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
+		// D1 with the size it reports set by the test; everything else is real.
+		const sized = (size: number | undefined) => {
+			const wrap = (st: D1PreparedStatement): unknown => new Proxy(st, { get: (o, k) => {
+				if (k === 'bind') return (...a: unknown[]) => wrap(o.bind(...a));
+				if (k === 'all') return async () => { const r = await o.all(); return { ...r, meta: { ...r.meta, size_after: size } }; };
+				const v = Reflect.get(o, k); return typeof v === 'function' ? v.bind(o) : v;
+			} });
+			return new Proxy(env.WITNESS_DB!, { get: (o, k) => (k === 'prepare' ? (q: string) => wrap(o.prepare(q)) : Reflect.get(o, k).bind(o)) });
+		};
+		const mails: string[] = [];
+		const capture: Fetch = async (input, init) => { if (input === 'https://api.resend.com/emails') mails.push(JSON.parse(String(init!.body)).text); return stub(200)(input, init); };
+		const run = async (size: number | undefined, now = NOW) => {
+			await watchdog({ fetch: capture, now }, { ...envWithToken(), RESEND_API_KEY: 're_test_watchdog_0000', WITNESS_DB: sized(size) });
+			return (await failedSteps()).filter((s) => s.step === 'watchdog_witness_store').map((s) => s.message);
+		};
+		const rowsRead = (day: string, n: number) => env.WITNESS_DB!.prepare(`INSERT OR REPLACE INTO witness_usage (day, pool, n) VALUES (?, 'rows-read', ?)`).bind(day, n).run();
+
+		await rowsRead('2026-11-03', 2_499_999);
+		expect(await run(349_999_999)).toEqual([]);
+		const [message] = await run(350_000_000);
+		expect(message).toContain('has passed an alarm level');
+		expect(message).not.toMatch(/350|\d{3},\d{3}/);
+		expect(mails.at(-1)).toContain('the database holds 350,000,000 bytes');
+		expect(await run(1000)).toEqual([]);
+		await rowsRead('2026-11-03', 2_500_000);
+		expect(await run(1000)).toHaveLength(1);
+		expect(mails.at(-1)).toContain('at least 2,500,000 rows read on 2026-11-03');
+		// The first run after midnight still sees the day before; the next does not.
+		expect(await run(1000, new Date('2026-11-04T00:07:00Z'))).toHaveLength(1);
+		expect(await run(1000, new Date('2026-11-04T01:07:00Z'))).toEqual([]);
+		// Unknown is not a quiet pass.
+		expect((await run(undefined))[0]).toContain('D1 gave no size');
+	});
+
+	it('the rows that reads of the witness cost are added up for the day, one write per 2,000', async () => {
+		await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
+		await env.WITNESS_DB!.prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 600)
+			INSERT INTO witness_checkpoints (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at)
+			SELECT ?, 's', n, 'h', '{}', 'sha256:' || n, 'x', '2026-11-03', 'false', '{}', 'x' FROM c`).bind(M1_KID).run();
+		const total = async () => (await env.WITNESS_DB!.prepare("SELECT n FROM witness_usage WHERE pool = 'rows-read' AND day = ?").bind(new Date().toISOString().slice(0, 10)).first<{ n: number }>())?.n ?? 0;
+		for (const expected of [0, 0, 0, 2004, 2004]) {
+			expect((await call(`/v1/witness/checkpoints?kid=${M1_KID}&session_id=s`)).status).toBe(200);
+			expect(await total()).toBe(expected);
+		}
 	});
 
 	it('mails the founder once when a step turns failed, not on the next run while it stays failed', async () => {

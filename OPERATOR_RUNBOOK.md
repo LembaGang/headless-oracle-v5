@@ -18,6 +18,7 @@
 9. [Monitoring and Alerts](#9-monitoring-and-alerts)
 10. [Common Incidents and Fixes](#10-common-incidents-and-fixes)
 11. [Credentials Reference](#11-credentials-reference)
+12. [The Witness's Own Signing Key](#12-the-witnesss-own-signing-key)
 
 ---
 
@@ -404,6 +405,8 @@ Actual secret values are stored in Cloudflare Secrets and in a secure offline re
 | Credential            | Location                                        | Notes                              |
 |-----------------------|-------------------------------------------------|------------------------------------|
 | `ED25519_PRIVATE_KEY` | Cloudflare Secrets (headless-oracle-v5)         | Production signing key — never in repo |
+| `WITNESS_LOG_PRIVATE_KEY` | Cloudflare Secrets only; no copy exists     | Witness log receipts and batch statements, nothing else (section 12) |
+| Next witness key      | Offline, two copies in two places               | Its SHA-256 is pinned in the chirindo package |
 | `MASTER_API_KEY`      | Cloudflare Secrets (headless-oracle-v5)         | Full /v5/status access             |
 | `BETA_API_KEYS`       | Cloudflare Secrets (headless-oracle-v5)         | Comma-separated list of beta keys  |
 | Cloudflare account    | cloudflare.com — login via email                | See handover document              |
@@ -415,3 +418,70 @@ Actual secret values are stored in Cloudflare Secrets and in a secure offline re
 - **Public key (hex)**: `03dc27993a2c90856cdeb45e228ac065f18f69f0933c917b2336c1e75712f178`
 - **Key ID**: `key_2026_v1`
 - **Algorithm**: Ed25519 (PKCS#8 PEM on disk, hex in Cloudflare Secret)
+
+---
+
+## 12. The Witness's Own Signing Key
+
+Receipts of witness logs (`session_id` begins with `wl1-`) and all batch statements are signed by
+a key used for nothing else. Section 7 is about the other key and does not apply here: this one is
+never replaced, it is handed over by a signed statement. Rules: `keys` in `GET /v1/witness/spec`.
+
+### Making it, once
+1. Actions > "Make the witness signing key (on demand, once)" > run on `main` with `witness-key`.
+   It stores `WITNESS_LOG_PRIVATE_KEY` and `WITNESS_LOG_KEY_ID` and prints the public half. It makes
+   a new version of the live worker with the same code. It refuses if the key exists.
+2. Give the public half and the id to the chirindo release, which pins both.
+3. After the deploy, compare them with `GET https://headlessoracle.com/v1/witness/keys`.
+
+`deploy.yml` refuses while either secret is missing or the pledge below is empty.
+Without the key the worker answers posts of such logs with 503 `witness_key_unconfigured` and makes no
+batch; the watchdog names `watchdog_witness_anchors`. Everything else works.
+
+### The next key, before anybody installs a client
+Make it offline, keep two copies in two places. Its SHA-256 goes to two places that must agree: the
+chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in `wrangler.toml`. That value never changes
+afterwards: each handover carries the pledge for the key after it.
+
+### Changing it: planned, lost or stolen
+1. Offline, make the key that comes after the next one and take its SHA-256. Never use a key again: a
+   pledge for one that is or was in use is refused. An id has only letters, digits, `_`, `.` and `-`.
+2. `npm run wrangler:guarded -- secret put WITNESS_LOG_NEXT_PRIVATE_KEY`: the next key's seed, 64 lowercase hex.
+3. In `wrangler.toml` `[vars]`, then deploy (reason: `planned`, `key_lost` or `key_stolen`):
+   ```toml
+   WITNESS_KEY_CHANGE = '{"from_key_id":"witness_2026_v1","from_key":"<hex>","to_key_id":"witness_2027_v1","to_key":"<hex>","reason":"planned","next_key_sha256":"sha256:<hex>"}'
+   ```
+   For `key_stolen` go through "The day the key is stolen" below first: it gives one member more, `last_batch`.
+4. The batch job does the rest within ten minutes, or later while receipts still wait for a batch
+   (`planned` only). It names the last batch, signs with both keys (`planned`) or the new one, checks
+   the statement as a verifier would and stores it. After `key_lost` and `key_stolen` the old key
+   signs nothing from the deploy on, so logs get 503 until then. If something is wrong nothing changes:
+   the log line `WITNESS_ANCHOR_ERROR` says what, and the watchdog names the change as not made yet.
+5. See the handover at `/v1/witness/keys`. Put it into the chirindo package and the public repository.
+6. Tidy up, in any order: put the new seed into `WITNESS_LOG_PRIVATE_KEY` and its id into
+   `WITNESS_LOG_KEY_ID`, delete `WITNESS_LOG_NEXT_PRIVATE_KEY`, take `WITNESS_KEY_CHANGE` out.
+
+### The day the key is stolen
+The handover vouches for every batch up to the one it names, so you check them first.
+1. Stop the key: `npm run wrangler:guarded -- secret delete WITNESS_LOG_PRIVATE_KEY`. Logs get 503 and no
+   batch is made from then on; the rest works. If the thief came in through Cloudflare or GitHub, close
+   that first: change the tokens and passwords, or the new key is theirs too.
+2. Check the batches. This only reads:
+   ```bash
+   node scripts/witness-batch-check.mjs --since <a time before the theft, 2027-03-01T00:00:00Z> --key <public half of the stolen key>
+   ```
+   Then look in the worker's log: each genuine batch has a line `WITNESS_ANCHOR_RUN` with its number.
+   The check can't tell a false batch that fits in every way, made by a thief who could write to the
+   store. The log line can, and so can a Bitcoin proof from before the theft.
+3. **"All pass", and the log agrees:** note the number it prints as `last_batch`.
+   **"DOES NOT PASS", or a batch without a log line:** put the last good number into this, run it, and check again:
+   ```bash
+   npm run wrangler:guarded -- d1 execute chirindo_witness --remote --command "$(sed 's/LAST_GENUINE/412/g' scripts/witness-set-aside-batches.sql)"
+   ```
+   **"DATED WRONG":** somebody wrote a receipt into the store. Stop here. The new key would vouch for
+   it with its next batch. There is no ready command for this: work it out row by row first.
+4. Go through "Changing it" from step 1, with `"reason":"key_stolen"` and `"last_batch":"412"` in `WITNESS_KEY_CHANGE`.
+   The job signs nothing without that number, or when the store's newest batch is another one.
+
+Never put the witness store back to an earlier time (D1 Time Travel). The witness would forget what it
+signed and could sign a second version of a log.

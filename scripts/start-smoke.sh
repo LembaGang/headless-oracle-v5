@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# start-smoke.sh — start the worker for real, and ask it two questions.
+# start-smoke.sh — start the worker for real, and ask it three questions.
 #
 # Why this exists, when tsc + the suite + `wrangler deploy --dry-run` already
 # run: none of those three boots the worker. They have all passed on a bundle
@@ -13,9 +13,10 @@
 # `${something}` where a price or a URL should be. A dry-run cannot see that
 # either, because the bytes are only assembled when a route is served.
 #
-# Two questions, against a real running worker:
-#   GET /v5/health    -> 200
-#   GET /openapi.json -> 200, and contains no un-interpolated `${`
+# Three questions, against a real running worker:
+#   GET /v5/health       -> 200
+#   GET /openapi.json    -> 200, and contains no un-interpolated `${`
+#   GET /v1/witness/keys -> 200, and names the witness's own key
 #
 # Exits non-zero on any failure. Cleans up the server on every path out.
 
@@ -62,8 +63,15 @@ cleanup() {
 				taskkill.exe //PID "$WINPID" //T //F >/dev/null 2>&1 || true
 			fi
 		fi
-		kill "$DEV_PID" 2>/dev/null || true
+		# Elsewhere the worker is a process group of its own (set -m below), named by its
+		# first process: killing that one alone leaves wrangler and workerd running.
+		kill -- "-$DEV_PID" 2>/dev/null || kill "$DEV_PID" 2>/dev/null || true
 		wait "$DEV_PID" 2>/dev/null || true
+		for _ in 1 2 3 4 5 6 7 8 9 10; do
+			kill -0 -- "-$DEV_PID" 2>/dev/null || break
+			sleep 0.5
+		done
+		kill -9 -- "-$DEV_PID" 2>/dev/null || true
 	fi
 	# Second net: if the root died early, its children are orphaned and /T
 	# cannot find them, so close whatever still holds our two ports.
@@ -79,8 +87,13 @@ trap 'exit 129' HUP
 
 START=$(date +%s)
 echo "[start-smoke] starting worker on port ${PORT}..."
-npx wrangler dev --port "$PORT" --local --inspector-port "$INSPECTOR" >"$LOG" 2>&1 &
+# The witness's own signing key, made for this run and kept nowhere (.dev.vars has none).
+WITNESS_KEY=$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')
+set -m # a process group of its own, so that cleanup can stop all of it
+npx wrangler dev --port "$PORT" --local --inspector-port "$INSPECTOR" \
+	--var "WITNESS_LOG_PRIVATE_KEY:$WITNESS_KEY" --var "WITNESS_LOG_KEY_ID:witness_smoke_v1" >"$LOG" 2>&1 </dev/null &
 DEV_PID=$!
+set +m
 
 # Bounded wait. A worker that cannot boot must fail this loop rather than hang
 # a pre-commit hook forever.
@@ -123,6 +136,13 @@ fi
 SIZE=$(wc -c <"$BODY")
 rm -f "$BODY"
 echo "[start-smoke] /openapi.json 200, ${SIZE} bytes, no un-interpolated placeholders"
+
+# 3. The witness: its store opens and its own key loads.
+KEYS=$(curl -s -m 10 "http://127.0.0.1:${PORT}/v1/witness/keys")
+case "$KEYS" in
+	*'"key_id":"witness_smoke_v1"'*'"batch_statements"'*) echo "[start-smoke] /v1/witness/keys names the witness's own key" ;;
+	*) fail "/v1/witness/keys does not name the witness's own key: ${KEYS:0:200}" ;;
+esac
 
 ELAPSED=$(( $(date +%s) - START ))
 echo "[start-smoke] PASS in ${ELAPSED}s"

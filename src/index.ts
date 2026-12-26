@@ -3,7 +3,8 @@ import { sha512 } from '@noble/hashes/sha2.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { createClient } from '@supabase/supabase-js';
-import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, parseDetachedFile, bitcoinHeights, type OtsUpgradeResult } from './ots';
+import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, pendingOnly, readBlock, upgradeCheckedProof, parseDetachedFile, bitcoinHeights, type OtsBlock, type OtsUpgradeResult } from './ots';
+import { consistencyHolds, merkleLeaf, merkleRoot, merklePath } from './rfc6962';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
 // L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
 import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
@@ -251,6 +252,15 @@ export interface Env {
 	// H6: Ed25519 seed (64 hex) for HO's own record chain checkpoints. Not
 	// key_2026_v1: that key means market-state receipts and archive digests.
 	HO_RECORD_WITNESS_KEY?: string;
+	// The witness's own signing key: receipts of witness logs (wl1-) and batch statements,
+	// nothing else. Both are made by .github/workflows/witness-key.yml. Unset: such posts get
+	// 503 witness_key_unconfigured and no batch is made.
+	WITNESS_LOG_PRIVATE_KEY?:      string;  // Ed25519 seed, 64 lowercase hex
+	WITNESS_LOG_KEY_ID?:           string;  // "witness_2026_v1"
+	// A change of that key: OPERATOR_RUNBOOK.md section 12.
+	WITNESS_FIRST_PLEDGE_SHA256?:  string;  // [vars] "sha256:<hex>" of the second key, as verifiers pin it; never changed, later pledges are in the handovers
+	WITNESS_LOG_NEXT_PRIVATE_KEY?: string;  // secret, set only for a change
+	WITNESS_KEY_CHANGE?:           string;  // [vars] JSON, see WITNESS_KEY_CHANGE_MEMBERS
 }
 
 // ─── Hex Helpers ─────────────────────────────────────────────────────────────
@@ -2879,6 +2889,16 @@ function redactForLog(s: string): string {
 		.replace(/\bre_[A-Za-z0-9_]{8,}/g, 're_[removed]');
 }
 
+// Text from outside inside a sentence of ours: on one line, in quotes, at most 200 characters.
+function quoteForeign(raw: string): string {
+	return JSON.stringify(raw.replace(/[\p{C}\p{Z}]+/gu, ' ').slice(0, 200));
+}
+// The same in a mail to the owner, where it must not be markup either: a stranger's intake could
+// otherwise put a link or a false notice there.
+function quoteForMail(raw: string): string {
+	return quoteForeign(raw).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 // B-336: the domain of an address, for a log line; 'none' when there is no
 // address. A log is not a customer record.
 function emailDomainForLog(addr: unknown): string {
@@ -2949,7 +2969,7 @@ async function recordRefereePurchase(
 <li><strong>Amount:</strong> ${refereePriceAmount(args.service)} ${spec.currency}</li>
 <li><strong>Paddle price:</strong> ${spec.price_id}</li>
 <li><strong>Paddle transaction:</strong> ${args.transactionId}</li>
-<li><strong>Customer:</strong> ${args.customerEmail ?? 'not returned by Paddle'}</li>
+<li><strong>Customer:</strong> ${args.customerEmail ? quoteForMail(args.customerEmail) : 'not returned by Paddle'}</li>
 <li><strong>When:</strong> ${args.occurredAt}</li>
 </ul>
 <p>A paid entry buys the run and the published record, never the verdict.</p>`,
@@ -3559,7 +3579,7 @@ async function sendFounderMintLine(
 	args: { plan: string; transactionId: string; customerEmail: string | null; customerEmailSent: boolean; supabaseStored: boolean; claimFilled: boolean },
 ): Promise<void> {
 	if (!env.RESEND_API_KEY) return;
-	const domain = args.customerEmail?.includes('@') ? args.customerEmail.split('@').pop() : 'none';
+	const domain = safeIdent(emailDomainForLog(args.customerEmail), 200);
 	try {
 		const res = await fetch('https://api.resend.com/emails', {
 			method:  'POST',
@@ -5043,14 +5063,22 @@ function buildPaymentOptions(): Record<string, unknown> {
 		},
 		agent_native_path: 'No key, no signup. Send X-Payment with any request OR POST /v5/sandbox with X-Payment to get 10 credits instantly.',
 		// H4a: Chirindo Witness, the product the agent surfaces lead with. The free
-		// anonymous pool, then the two Evidence plans and the exact checkout call.
+		// allowance, then the two Evidence plans and the exact checkout call.
 		chirindo_witness: {
 			spec:      WITNESS_SPEC_URL,
 			free_pool: {
-				checkpoints_per_utc_day: WITNESS_DAILY_CAP,
-				shared_by:               'every anonymous caller',
-				how:                     `POST ${WITNESS_SUBMIT_URL} with no key`,
-				when_used_up:            '503 witness_unavailable until 00:00 UTC, with an upgrade object',
+				checkpoints_per_utc_day: WITNESS_KEY_DAILY_FREE,
+				counted_per:             'log key (kid)',
+				how:                     `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
+				when_used_up:            '429 quota_exceeded until 00:00 UTC, with Retry-After, the limit it met and an upgrade object',
+				per_address:             { checkpoints_per_utc_day: WITNESS_ADDRESS_DAILY_FREE, new_log_keys_per_utc_day: WITNESS_ADDRESS_NEW_KEYS },
+				safety_limit: {
+					checkpoints_per_utc_day: WITNESS_DAILY_CAP,
+					counted_over:            'all anonymous callers together',
+					of_which_new_log_keys:   WITNESS_NEW_KEYS_DAILY_CAP,
+					of_which_log_keys_of_the_last_7_days: WITNESS_RECENT_KEYS_DAILY_CAP,
+					when_reached:            '503 witness_unavailable until 00:00 UTC, with an upgrade object; 429 for a share of it',
+				},
 			},
 			...witnessUpgrade(),
 		},
@@ -5880,11 +5908,65 @@ const WITNESS_RATE_LIMIT_PER_MIN  = 60;
 // match the WITNESS_ACCT_RL block in wrangler.toml.
 const WITNESS_ACCT_RATE_LIMIT_PER_MIN = 600;
 const WITNESS_KEY_HEADER          = /^Bearer ho_live_[0-9a-f]{64}$/;
-// A launch limit while the account is on the Workers Free plan (D1 Free: 100,000
-// rows written per day across the account, 500 MB per database; one witness
-// insert writes about 4 rows and 1.6 KB). Raise it here after a plan upgrade;
-// every served mention of the cap derives from this constant.
-const WITNESS_DAILY_CAP           = 2_000;
+// Free use: new anonymous checkpoints per log key (kid) per UTC day, so one busy
+// caller cannot use up another's. A key costs nothing to make, so this shares the
+// service out between honest callers; it does not stop somebody who makes many.
+// 600, because `chirindo witness` asks for at most 520 a day for one log (40 at
+// once, then one every 3 minutes), each covering any number of entries. It stays
+// below the 1,000 a day of the smallest Evidence plan.
+const WITNESS_KEY_DAILY_FREE      = 600;
+// The same per client address, over all its log keys, and how many keys that this
+// witness had never seen one address may bring a day: a key costs nothing to make,
+// an address does. An address is an IPv4 address or an IPv6 /64 (witnessClientKey).
+const WITNESS_ADDRESS_DAILY_FREE  = 1_200;
+const WITNESS_ADDRESS_NEW_KEYS    = 30;
+// One IPv6 customer is often given 256 (/56) or 65,536 (/48) of those /64s, so the networks
+// around it are counted too (witnessNetworks). What honest users of one /48 need: a log in
+// use for an eight-hour day asks for 40 + 8 x 20 = 200, so 1,800 is nine such agents of one
+// office, or 30 phones of one mobile network with an hour of use each; an office behind one
+// IPv4 address has 1,200. What one person can take: 1,800 leaves 700 of the 2,500 for new
+// keys to others. Twice an address's 1,200 would leave 100.
+const WITNESS_NET56_DAILY_FREE    = 1_500;
+const WITNESS_NET48_DAILY_FREE    = 1_800;
+const WITNESS_NET48_NEW_KEYS      = 60;
+// The safety limit over all anonymous callers together, so that they cannot use up
+// the rows the Workers Free plan allows (D1 Free: 100,000 written per day across
+// the account). Rows written by one new anonymous checkpoint, as D1 counts them
+// (measured in test/witness_limits.spec.ts and test/witness_anchor.spec.ts):
+//   witness_checkpoints  5  the row and its 4 full indexes
+//   witness_usage        3  key:<kid>, addr:<hash> and anon; 1 more for a key first seen in
+//                           the last 7 days or today, 2 more for an IPv6 caller, 1 more for
+//                           each of these rows that is the first of its day; for a key never
+//                           seen before 3 more (4 with IPv6)
+//   witness_anchor_leaves 1 written later, by its batch
+// So 5,000 from few callers write at most 61,000: 12 each for recent keys, 11 for others, and
+// 384 batches x 6 = 2,304. The very worst is 88,000, for somebody with more than forty /48s
+// who uses a fresh key, /64 and /56 each time as far as the limits allow; from IPv4 71,000.
+// The rest is for the Evidence accounts (7 rows a checkpoint with its leaf: 21,000 for one at
+// the top quota), paid checkpoints and the halt archive. Counting one reads 29 to 66 rows, so
+// the day's 5,000 under 330,000.
+// Storage runs out before rows do: a checkpoint takes about 2.4 KB with its indexes, leaf and
+// counters, so 5,000 a day fill 500 MB, the size D1 allows a database under Workers Free, in
+// about 40 days (measured on 2026-12-23). The watchdog names it at 350 MB.
+// Raise it here after a plan upgrade; every served mention of either limit
+// derives from these constants.
+const WITNESS_DAILY_CAP           = 5_000;
+// Who gets the 5,000. Log keys first seen today have at most 2,500 of them, and those first
+// seen in the last 7 days, today included, at most 3,500. So 2,500 are kept for keys that
+// were there before today, and 1,500 of these for keys known for more than 7 days, which may
+// use whatever is left of all 5,000.
+// What it takes to use up a part, at 600 a key and 1,200 an IPv4 address or 1,800 a /48:
+//   new keys only (2,500)              5 keys, from 3 IPv4 addresses or 2 /48s
+//   with keys made a day before (3,500) 6 keys, 3 IPv4 addresses or 2 /48s
+//   with keys made 8 days before (all) 9 keys, 5 IPv4 addresses or 3 /48s, then every day
+// So this stops one person with one connection, not one who prepares and has several.
+// Evidence keys and paid checkpoints are in none of it.
+const WITNESS_NEW_KEYS_DAILY_CAP    = 2_500;
+const WITNESS_RECENT_KEYS_DAILY_CAP = 3_500;
+const WITNESS_RECENT_DAYS           = 7;
+// Headless Oracle's own daily record needs one a day, and up to five after an outage.
+// It has its own count, so nobody can starve it and it takes nothing from anybody.
+const WITNESS_HO_RECORD_DAILY     = 50;
 const WITNESS_PAGE_SIZE           = 500;
 const WITNESS_RECEIPT_TYPE        = 'witness.checkpoint/1';
 // B-445 T3: the payment attestation, a second signed object (see paid_lane.attestation).
@@ -5902,13 +5984,305 @@ const WITNESS_HASH                = /^sha256:[0-9a-f]{64}$/;
 const WITNESS_TS                  = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const WITNESS_AFTER               = /^\d+:sha256:[0-9a-f]{64}$/;
 
-// One counter row per (UTC day, pool), pool being 'anon' or an account_id.
-// Run only when a POST is about to store a new row; it returns the count
-// including this one. A primary-key upsert: it reads one row however large n
-// is. A counted request that then fails before its insert leaves the count one
-// high, which errs toward refusing.
-const WITNESS_USAGE_UPSERT_SQL =
-	`INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, 1) ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING n`;
+// Witness logs (v0.7): a session_id of this shape names a plain log whose
+// last_entry_hash is an RFC 6962 root. The witness signs such a checkpoint only when a
+// consistency proof shows that it extends the latest one it signed for that log.
+// "wl1-" and 32 bytes in base64url. The last character has 16 values, not 64: with the
+// others four IDs would name the same 32 bytes. Every other "wl<digits>-" start is kept
+// for later versions and refused, so that none gets receipts without this guarantee.
+const WITNESS_LOG_ID              = /^wl1-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const WITNESS_LOG_ANY_VERSION     = /^wl[0-9]+-/;
+const WITNESS_LOG_MAX_COUNT       = 2 ** 39;
+const WITNESS_CONSISTENCY_MEMBERS = ['from_count', 'path'];
+// Enough for any log of up to WITNESS_LOG_MAX_COUNT entries, and it fits WITNESS_MAX_BODY_BYTES with the
+// longest session_id.
+const WITNESS_CONSISTENCY_MAX_PATH = 40;
+const WITNESS_LOG_REFUSALS = {
+	count_behind_latest:             'This witness already signed for more entries of this log.',
+	other_log_at_count:              'This witness already signed another version of this log with the same number of entries.',
+	consistency_proof_required:      'A checkpoint of a witness log needs a proof that it extends the latest one this witness signed (consistency). A chirindo that is too old to send one needs an update.',
+	consistency_from_count_mismatch: 'The proof does not start from the latest checkpoint this witness signed for this log.',
+	consistency_proof_invalid:       'The proof does not show that this log extends the latest one this witness signed.',
+} as const;
+type WitnessLogRefusal = keyof typeof WITNESS_LOG_REFUSALS;
+// As in the C2SP tlog-witness protocol: a proof that is wrong is 422; a stale start, no
+// proof, another log or a smaller count is 409.
+const witnessLogRefusalStatus = (error: WitnessLogRefusal): 409 | 422 => (error === 'consistency_proof_invalid' ? 422 : 409);
+
+// Changes of the witness's own signing key (GET /v1/witness/keys). A handover says that a
+// key takes over from the one before. It is believed because the new key's SHA-256 was
+// pledged beforehand, in the client's package or in the handover before, while its private
+// half lay offline: whoever steals the key in use can so move nothing. from_signature is by
+// from_key over the JCS bytes without both signatures, for a planned change only; signature
+// is by to_key over the JCS bytes without itself.
+const WITNESS_HANDOVER_TYPE   = 'witness.key-handover/1';
+const WITNESS_HANDOVER_FIELDS = [
+	'type', 'witness', 'sequence', 'previous_handover_sha256', 'from_key_id', 'from_key', 'to_key_id', 'to_key', 'algorithm',
+	'reason', 'effective_at', 'last_batch', 'last_batch_sha256', 'next_key_sha256', 'from_signature',
+];
+// As the chirindo client has it: it follows no handover to or from a key ID of another form.
+const WITNESS_KEY_ID_FORM = /^[A-Za-z0-9_.-]{1,64}$/;
+const WITNESS_HANDOVER_REASONS = ['planned', 'key_lost', 'key_stolen'];
+// What the owner decides about a change. The rest of the statement is the batch job's.
+// After a theft that includes last_batch, the last batch that the owner has checked: the
+// statement vouches for the whole chain up to there, so it is never assumed.
+const WITNESS_KEY_CHANGE_MEMBERS = ['from_key', 'from_key_id', 'next_key_sha256', 'reason', 'to_key', 'to_key_id'];
+const WITNESS_KEY_RETRY_SECONDS = 3600;
+
+// Receipt batches (v0.7); the job is runWitnessAnchorJob.
+const WITNESS_ANCHOR_TYPE       = 'witness.anchor/1';
+const WITNESS_ANCHOR_PROOF_TYPE = 'witness.anchor-proof/1';
+const WITNESS_ANCHOR_TREE       = 'rfc6962-sha256';
+// The signed fields, in the order /v1/witness/spec lists them.
+const WITNESS_ANCHOR_FIELDS = [
+	'type', 'witness', 'batch', 'tree', 'receipts', 'root', 'previous_batch_sha256', 'created_at', 'public_key_id',
+];
+// The job runs in the minutes that end in 3. One of the six runs in an hour also
+// does the upkeep: at minute 43, when neither the watchdog (7) nor a GitHub
+// dispatch (17, 23, 47, each up to two minutes late) shares the invocation.
+const WITNESS_ANCHOR_EVERY_MIN     = 10;
+const WITNESS_ANCHOR_MINUTE        = 3;
+const WITNESS_ANCHOR_UPKEEP_MINUTE = 43;
+// Receipts per batch, and batches per run while a full batch is waiting: one
+// party's 2,000 receipts then hold up another's for 8 runs, not 21. The hourly
+// upkeep run makes one, so an hour makes 16, and WITNESS_DAILY_CAP receipts sent
+// all at once would take about three hours. Workers Free gives an invocation 10 ms of CPU. Timed in
+// Node 22 on 2026-12-22 (parse, hash, sign): 2 ms for one batch and 6 ms for
+// three in a warm process, 36 to 41 and 46 to 48 ms on the first run of a new
+// one, nearly all of it compiling and the first signature. Each batch is stored
+// before the next is begun, so a run stopped for CPU loses no batch it made.
+const WITNESS_ANCHOR_MAX_RECEIPTS  = 100;
+const WITNESS_ANCHOR_MAX_BATCHES   = 3;
+// External fetches one run may make. Workers Free allows an invocation 50, and
+// the minute cron's other jobs make about 6 at most (halt monitor 2, halt feed
+// 1, self-ping 1, dispatcher 2), so 24 leaves more than half unused. Upkeep's own
+// submission takes 3. The other 21 keep up with the usual 6 batches an hour: one
+// request to a calendar each, and 2 to an explorer for each block they are in.
+const WITNESS_ANCHOR_EXTERNAL_BUDGET = 24;
+// Of that, at most this many go to batches no calendar took (4 of them), so a
+// backlog after a calendar outage cannot stop the upgrades.
+const WITNESS_ANCHOR_RESUBMIT_BUDGET = 12;
+// A proof is not worth asking about until the calendars have had time to commit
+// it. After two days it is asked about once a day, not hourly, so a proof the
+// calendars lost cannot use up the budget; the watchdog names it.
+const WITNESS_ANCHOR_UPGRADE_MIN_AGE_MS = 2 * 3600_000;
+const WITNESS_ANCHOR_PENDING_ALARM_MS   = 48 * 3600_000;
+const WITNESS_ANCHOR_UNBATCHED_ALARM_MS = 2 * 3600_000;
+// The served promise is a batch within 24 hours of received_at. This alarm comes long
+// before that, also while batches are being made: a backlog that grows breaks it too.
+const WITNESS_ANCHOR_LATE_ALARM_MS      = 6 * 3600_000;
+const WITNESS_ANCHORS_PAGE_SIZE  = 100;
+const WITNESS_ANCHOR_BATCH       = /^[1-9]\d{0,14}$/;
+
+// witness_usage: one counter row per (UTC day, pool). A POST counts only when it is
+// about to store a new row, in one statement that counts in every pool it belongs to
+// or, when one of them is full, in none. D1 runs a statement by itself, so requests
+// that arrive at once cannot pass a limit together, and a refusal uses up nothing.
+// (A request that fails after counting and before its insert leaves its counts one
+// high, which errs toward refusing.)
+//
+// One pool: an account_id, or 'ho-record'.
+const WITNESS_COUNT_ONE_SQL =
+	`INSERT INTO witness_usage (day, pool, n)
+	 SELECT ?1, ?2, 1 WHERE COALESCE((SELECT n FROM witness_usage WHERE day = ?1 AND pool = ?2), 0) < ?3
+	 ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING pool`;
+// How long this witness has known a key. ?1 day, ?2 kid. 0: for more than WITNESS_RECENT_DAYS;
+// 1: from before today; 2: since today; 3: this is its first checkpoint ever. A key's first
+// free checkpoint of the day it is new on leaves the mark first:<kid>. The checkpoint table is
+// asked for 20 rows at most (a session's lowest counts come first): a key whose paid rows of
+// today are many would otherwise cost them all at each refused request.
+const witnessKeySeenBefore = (day: string) => `EXISTS (SELECT 1 FROM (SELECT received_at FROM witness_checkpoints WHERE kid = ?2 LIMIT 20) WHERE received_at < ${day})`;
+const WITNESS_KEY_AGE_SQL =
+	`CASE
+		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'first:' || ?2) THEN 2
+		WHEN ${witnessKeySeenBefore(`date(?1, '-${WITNESS_RECENT_DAYS} days')`)} THEN 0
+		WHEN EXISTS (SELECT 1 FROM witness_usage WHERE day = ?1 AND pool = 'key:' || ?2) OR ${witnessKeySeenBefore('?1')} THEN 1
+		ELSE 3 END`;
+// The free service. ?3, ?4 and ?5 are the hashes of the address, its /56 and its /48 (null for
+// IPv4). Pools: key:<kid>, addr:<hash> of all three, and anon (everybody together); for a key
+// first seen in the last days recent-keys, or new-keys if that was today; and with its first
+// checkpoint new:<hash> (new keys of this address and its /48) and first:<kid>.
+const WITNESS_COUNT_FREE_SQL =
+	`WITH k(age) AS MATERIALIZED (SELECT ${WITNESS_KEY_AGE_SQL}),
+	want(pool, cap, min_age, max_age) AS (VALUES
+		('key:' || ?2,   ${WITNESS_KEY_DAILY_FREE},        0, 3),
+		('addr:' || ?3,  ${WITNESS_ADDRESS_DAILY_FREE},    0, 3),
+		('addr:' || ?4,  ${WITNESS_NET56_DAILY_FREE},      0, 3),
+		('addr:' || ?5,  ${WITNESS_NET48_DAILY_FREE},      0, 3),
+		('anon',         ${WITNESS_DAILY_CAP},             0, 3),
+		('recent-keys',  ${WITNESS_RECENT_KEYS_DAILY_CAP}, 1, 1),
+		('new-keys',     ${WITNESS_NEW_KEYS_DAILY_CAP},    2, 3),
+		('new:' || ?3,   ${WITNESS_ADDRESS_NEW_KEYS},      3, 3),
+		('new:' || ?5,   ${WITNESS_NET48_NEW_KEYS},        3, 3),
+		('first:' || ?2, 1,                                3, 3)),
+	due(pool, cap) AS MATERIALIZED (SELECT pool, cap FROM want WHERE pool IS NOT NULL AND (SELECT age FROM k) BETWEEN min_age AND max_age)
+	 INSERT INTO witness_usage (day, pool, n) SELECT ?1, pool, 1 FROM due
+	 WHERE NOT EXISTS (SELECT 1 FROM due AS d JOIN witness_usage AS u ON u.day = ?1 AND u.pool = d.pool WHERE u.n >= d.cap)
+	   AND ((SELECT age FROM k) = 0 OR COALESCE((SELECT SUM(n) FROM witness_usage WHERE day = ?1 AND pool IN ('new-keys', 'recent-keys')), 0) < ${WITNESS_RECENT_KEYS_DAILY_CAP})
+	 ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING pool`;
+// Gives back what a request counted for a row that somebody else stored first. The key was
+// used all the same, so its marks as new stay.
+const WITNESS_COUNT_RETURN_SQL =
+	`UPDATE witness_usage SET n = n - 1 WHERE day = ? AND pool IN (SELECT value FROM json_each(?)) AND pool NOT LIKE 'first:%' AND pool NOT LIKE 'new:%'`;
+
+// For the served texts: the limits beside the one per log key.
+const WITNESS_ADDRESS_LIMITS_TEXT = `${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} per network address over all its log keys, of which at most ${WITNESS_ADDRESS_NEW_KEYS} keys that are new to this witness (an IPv6 /48 together: ${formatCallsGrouped(WITNESS_NET48_DAILY_FREE)} and ${WITNESS_NET48_NEW_KEYS})`;
+const WITNESS_SHARES_TEXT = `at most ${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)} of them for log keys first seen that day, and at most ${formatCallsGrouped(WITNESS_RECENT_KEYS_DAILY_CAP)} for those first seen within ${WITNESS_RECENT_DAYS} days`;
+// Never says when: others can use up a shared limit again. True of every later receipt.
+const WITNESS_NEXT_RECEIPT_TEXT = 'Nothing was stored for this checkpoint; the next receipt covers it.';
+
+// What a full limit is called in a refusal's member limit.
+const WITNESS_LIMITS = {
+	log_key:              `This log key's free allowance of ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day is used.`,
+	address:              `This network address's free allowance of ${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} new checkpoints per UTC day, over all its log keys, is used.`,
+	network:              `The IPv6 network that this address is in has used its free allowance: ${formatCallsGrouped(WITNESS_NET56_DAILY_FREE)} new checkpoints per UTC day for a /56, ${formatCallsGrouped(WITNESS_NET48_DAILY_FREE)} for a /48.`,
+	new_keys_per_address: `This network address has started ${WITNESS_ADDRESS_NEW_KEYS} new log keys this UTC day, the most one address may for free. Log keys that this witness knows still work.`,
+	new_keys_per_network: `The IPv6 /48 that this address is in has started ${WITNESS_NET48_NEW_KEYS} new log keys this UTC day, the most one may for free. Log keys that this witness knows still work.`,
+	new_keys:             `The ${formatCallsGrouped(WITNESS_NEW_KEYS_DAILY_CAP)} free checkpoints per UTC day for log keys first seen that day are used. Log keys that this witness knew before still work.`,
+	recent_keys:          `The ${formatCallsGrouped(WITNESS_RECENT_KEYS_DAILY_CAP)} free checkpoints per UTC day for log keys first seen within the last ${WITNESS_RECENT_DAYS} days are used. What is left of the day is kept for log keys that this witness has known longer.`,
+	all_free:             `The safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together is reached.`,
+} as const;
+type WitnessLimit = keyof typeof WITNESS_LIMITS;
+// What a 503 witness_unavailable is about, in its member reason. daily_limit carries limit,
+// retry_after_seconds and upgrade as well.
+const WITNESS_UNAVAILABLE_REASONS = {
+	daily_limit:       `The free limit for everybody is used up until 00:00 UTC. ${WITNESS_NEXT_RECEIPT_TEXT} An Evidence plan key still gets a receipt now (see upgrade).`,
+	store_unavailable: 'The witness\'s store or key store cannot answer at the moment. Send the request again shortly; a checkpoint sent twice is stored once.',
+	try_again:         'Something changed while this request was being handled, and nothing was stored. Send it again now.',
+} as const;
+const witnessUnavailable = (reason: keyof typeof WITNESS_UNAVAILABLE_REASONS) => ({ error: 'witness_unavailable', reason, message: WITNESS_UNAVAILABLE_REASONS[reason] });
+const WITNESS_STORE_DOWN = witnessUnavailable('store_unavailable');
+
+// The address as the counters keep it: a keyed hash that changes every UTC day, so that a
+// copy of the database holds no address and does not show the same one on two days. The
+// signing key is the HMAC key because every deployment has it; an HMAC gives away nothing
+// about its key.
+export async function witnessAddressHash(env: Env, day: string, clientKey: string): Promise<string> {
+	const enc = new TextEncoder();
+	const key = await crypto.subtle.importKey('raw', enc.encode(env.ED25519_PRIVATE_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	return toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`witness-address/1|${day}|${clientKey}`)))).slice(0, 32);
+}
+
+// The hashes of an address, its /56 and its /48; null where there is none.
+type WitnessAddressHashes = [string, string | null, string | null];
+async function witnessAddressHashes(env: Env, day: string, clientKey: string): Promise<WitnessAddressHashes> {
+	const hash = (key: string | null) => key && witnessAddressHash(env, day, key);
+	return await Promise.all([clientKey, ...witnessNetworks(clientKey)].map(hash)) as WitnessAddressHashes;
+}
+
+// What D1 itself says about the store, for the watchdog. Cloudflare's own figures, read on
+// 2026-12-23 at developers.cloudflare.com/d1/platform (limits, pricing):
+//   Workers Free   500 MB a database; 5,000,000 rows read a day over the whole account,
+//                  after which every D1 query of the account fails until 00:00 UTC
+//   Workers Paid   10 GB a database; 25,000,000,000 rows read a month included, then billed
+// The alarms are set for the smaller figures: 70% of the size, half of the day's rows.
+// Under Workers Paid raise them.
+const WITNESS_DB_SIZE_ALARM_BYTES = 350_000_000;
+const WITNESS_ROWS_READ_ALARM     = 2_500_000;
+// Rows read are added up in the isolate and written to the pool 'rows-read' once there are
+// this many (four pages), so counting costs one write per 2,000 rows. An isolate that ends
+// before that loses its rest: the day's figure is a floor.
+const WITNESS_ROWS_READ_FLUSH     = 2_000;
+let _witnessRowsRead = 0;
+async function noteWitnessRowsRead(db: D1Database, meta: { rows_read?: number } | undefined, now: Date): Promise<void> {
+	_witnessRowsRead += meta?.rows_read ?? 0;
+	if (_witnessRowsRead < WITNESS_ROWS_READ_FLUSH) return;
+	const n = _witnessRowsRead;
+	_witnessRowsRead = 0;
+	await db.prepare(`INSERT INTO witness_usage (day, pool, n) VALUES (?, 'rows-read', ?) ON CONFLICT (day, pool) DO UPDATE SET n = n + excluded.n`)
+		.bind(now.toISOString().slice(0, 10), n).run().catch(() => { _witnessRowsRead += n; });
+}
+
+// Rows the two lists (checkpoints and batches) may read from D1 for one client address a UTC
+// day. An honest auditor of a year-old log written at the command's top speed (520 receipts
+// a day) reads 190,000 rows for the log and at most 106,000 for a year of batches. This is
+// more than both, at any speed the limiter allows. Before it, one address could read the
+// Free plan's 5,000,000 a day for the whole account in under three hours; now it takes 13.
+// An IPv6 address is counted by its /48 here: with a count per /64 one person's 65,536 could
+// each have the whole allowance.
+const WITNESS_ADDRESS_ROWS_READ = 400_000;
+const WITNESS_READ_LIMIT        = 'address_reads';
+// Counted in witness_usage under read:<address hash>, one write per this many rows (a full
+// page), so an address costs at most 800 writes a day. An isolate can so be this much
+// behind, and requests that arrive together can each read one page too many.
+const WITNESS_ADDRESS_READ_FLUSH = 500;
+const WITNESS_ADDRESSES_REMEMBERED = 5_000;
+export interface WitnessReads { day: string; pool: string; stored: number; pending: number }
+let _witnessReads = new Map<string, WitnessReads>();
+let _witnessReadsDay = '';
+export async function witnessAddressReads(env: Env, db: D1Database, now: Date, clientKey: string): Promise<WitnessReads> {
+	const day = now.toISOString().slice(0, 10);
+	if (_witnessReadsDay !== day) {
+		_witnessReads = new Map();
+		_witnessReadsDay = day;
+	}
+	const pool = `read:${await witnessAddressHash(env, day, clientKey)}`;
+	let reads = _witnessReads.get(pool);
+	if (!reads) {
+		// Forgets at most 500 uncounted rows for each address; an isolate's memory is finite.
+		if (_witnessReads.size >= WITNESS_ADDRESSES_REMEMBERED) _witnessReads.clear();
+		const row = await db.prepare(`SELECT n FROM witness_usage WHERE day = ? AND pool = ?`).bind(day, pool).first<{ n: number }>();
+		reads = { day, pool, stored: row?.n ?? 0, pending: 0 };
+		_witnessReads.set(pool, reads);
+	}
+	return reads;
+}
+async function countWitnessAddressReads(db: D1Database, reads: WitnessReads, rows: number): Promise<void> {
+	reads.pending += rows;
+	if (reads.pending < WITNESS_ADDRESS_READ_FLUSH) return;
+	const n = reads.pending;
+	reads.pending = 0;
+	try {
+		const row = await db.prepare(`INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?) ON CONFLICT (day, pool) DO UPDATE SET n = n + excluded.n RETURNING n`)
+			.bind(reads.day, reads.pool, n).first<{ n: number }>();
+		reads.stored = row!.n;
+	} catch {
+		reads.pending += n;
+	}
+}
+
+// For GET /v5/account: what a client needs to pace itself. Nothing for other plans.
+async function witnessAccountQuota(env: Env, plan: string, keyHash: string, now: Date): Promise<{ witness?: { receipts_per_day: number; receipts_used_today: number | null; resets_in_seconds: number } }> {
+	if (!EVIDENCE_PLANS.has(plan)) return {};
+	let used: number | null = null;
+	try {
+		await ensureWitnessSchema(env);
+		const row = await env.WITNESS_DB!.prepare(`SELECT n FROM witness_usage WHERE day = ? AND pool = ?`).bind(now.toISOString().slice(0, 10), keyHash.slice(0, 32)).first<{ n: number }>();
+		used = row?.n ?? 0;
+	} catch (err: unknown) {
+		console.error(`WITNESS_ACCOUNT_USAGE_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+	}
+	return { witness: { receipts_per_day: EVIDENCE_PLAN_QUOTA[plan as EvidencePlan], receipts_used_today: used, resets_in_seconds: secondsToUtcMidnight(now) } };
+}
+
+function secondsToUtcMidnight(t: Date): number {
+	const next = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
+	return Math.min(86_400, Math.max(1, Math.ceil((next - t.getTime()) / 1000)));
+}
+
+// Which limit a free checkpoint met and the pool that is full, read after it was refused.
+// Null when there is room again by now.
+async function witnessFullLimit(db: D1Database, day: string, kid: string, hashes: WitnessAddressHashes): Promise<{ limit: WitnessLimit; pool: string } | null> {
+	const [address, net56, net48] = hashes;
+	const { results } = await db.prepare(`SELECT pool, n, ${WITNESS_KEY_AGE_SQL} AS age FROM witness_usage
+		WHERE day = ?1 AND pool IN ('key:' || ?2, 'addr:' || ?3, 'addr:' || ?4, 'addr:' || ?5, 'anon', 'new:' || ?3, 'new:' || ?5, 'new-keys', 'recent-keys')`)
+		.bind(day, kid, ...hashes).all<{ pool: string; n: number; age: number }>();
+	const n = (pool: string) => results.find((r) => r.pool === pool)?.n ?? 0;
+	const age = results[0]?.age ?? 0;
+	const caps: [string, number, number, WitnessLimit, number][] = [
+		[`key:${kid}`, n(`key:${kid}`), WITNESS_KEY_DAILY_FREE, 'log_key', 0],
+		[`addr:${address}`, n(`addr:${address}`), WITNESS_ADDRESS_DAILY_FREE, 'address', 0],
+		[`addr:${net56}`, n(`addr:${net56}`), WITNESS_NET56_DAILY_FREE, 'network', 0],
+		[`addr:${net48}`, n(`addr:${net48}`), WITNESS_NET48_DAILY_FREE, 'network', 0],
+		['anon', n('anon'), WITNESS_DAILY_CAP, 'all_free', 0],
+		[`new:${address}`, n(`new:${address}`), WITNESS_ADDRESS_NEW_KEYS, 'new_keys_per_address', 3],
+		[`new:${net48}`, n(`new:${net48}`), WITNESS_NET48_NEW_KEYS, 'new_keys_per_network', 3],
+		['new-keys', n('new-keys'), WITNESS_NEW_KEYS_DAILY_CAP, 'new_keys', 2],
+		['recent-keys', n('new-keys') + n('recent-keys'), WITNESS_RECENT_KEYS_DAILY_CAP, 'recent_keys', 1],
+	];
+	const full = caps.find(([, used, cap, , from]) => age >= from && used >= cap);
+	return full ? { pool: full[0], limit: full[3] } : null;
+}
 
 // One page of a session. The row-value comparison lets the
 // (kid, session_id, count, last_entry_hash) index bound the scan, so a deep
@@ -5918,10 +6292,44 @@ const WITNESS_PAGE_SQL =
 	 WHERE kid = ? AND session_id = ? AND (count, last_entry_hash) > (?, ?)
 	 ORDER BY count, last_entry_hash LIMIT ?`;
 
-// The two queries above, for tests that measure their rows_read. A function,
+// A page of a witness log that is full, with a receipt after it, can never change, so it is
+// kept in the data centre's cache and costs D1 nothing there. Why: rows are never deleted,
+// receipt_json is never written twice, and WITNESS_LOG_INSERT_SQL, the only insert for a
+// wl1- session, stores a row only with a count above every stored one. A new row is so
+// always after the last row of a full page, and after the one next_after stands for. Forks
+// from before that rule are rows like any other. Not so for other sessions, whose rows may
+// land between, nor for a log's last page. A day, not longer, in case an older worker that
+// lacks the rule is ever put back.
+const WITNESS_FULL_PAGE_CACHE = 'public, max-age=86400, immutable';
+function witnessPageCacheKey(kid: string, sessionId: string, afterCount: number, afterHash: string): string {
+	const q = new URLSearchParams({ kid, session_id: sessionId, after: `${afterCount}:${afterHash}`, limit: String(WITNESS_PAGE_SIZE) });
+	return `${WITNESS_SUBMIT_URL}?${q}`;
+}
+
+// The latest checkpoint of a session: one index row, however long the session is.
+const WITNESS_LATEST_SQL =
+	`SELECT count, last_entry_hash, received_at, receipt_json FROM witness_checkpoints
+	 WHERE kid = ? AND session_id = ? ORDER BY count DESC, last_entry_hash DESC LIMIT 1`;
+
+const WITNESS_INSERT_COLUMNS =
+	'kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id, payment_json';
+const WITNESS_INSERT_SQL =
+	`INSERT OR IGNORE INTO witness_checkpoints (${WITNESS_INSERT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+// A witness log's: stored only while the log's latest receipt is still, byte for byte, the
+// one that the proof started from and that extends_receipt_sha256 was taken from (null:
+// none), and no change of the witness's key was stored since the signing key was chosen. One
+// statement, which D1 runs by itself, so that two versions that arrive at once cannot both
+// be stored and no receipt can name another one than it follows.
+const WITNESS_LOG_INSERT_SQL =
+	`INSERT OR IGNORE INTO witness_checkpoints (${WITNESS_INSERT_COLUMNS})
+	 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+	 WHERE (SELECT receipt_json FROM witness_checkpoints WHERE kid = ?1 AND session_id = ?2 ORDER BY count DESC, last_entry_hash DESC LIMIT 1) IS ?14
+	   AND (SELECT COUNT(*) FROM witness_handovers) = ?15`;
+
+// The queries above, for tests that measure their rows_read. A function,
 // not exported constants: the Workers runtime rejects non-function exports.
-export function witnessSql(): { usageUpsert: string; page: string } {
-	return { usageUpsert: WITNESS_USAGE_UPSERT_SQL, page: WITNESS_PAGE_SQL };
+export function witnessSql(): { countOne: string; countFree: string; page: string; latest: string; logInsert: string } {
+	return { countOne: WITNESS_COUNT_ONE_SQL, countFree: WITNESS_COUNT_FREE_SQL, page: WITNESS_PAGE_SQL, latest: WITNESS_LATEST_SQL, logInsert: WITNESS_LOG_INSERT_SQL };
 }
 
 // The receipt's signed fields, in the order /v1/witness/spec lists them.
@@ -5929,24 +6337,29 @@ const WITNESS_RECEIPT_FIELDS = [
 	'type', 'witness', 'received_at', 'kid', 'session_id', 'count', 'last_entry_hash',
 	'checkpoint_ts', 'checkpoint_sha256', 'fork', 'public_key_id',
 ];
+// Signed as well, in a witness log's receipts only.
+const WITNESS_LOG_RECEIPT_FIELDS = ['extends_count', 'extends_receipt_sha256'];
 
 let _witnessSchemaEnsuredPromise: Promise<void> | null = null;
 
-// `day|pool` pairs already over their limit in this isolate, refused without
-// touching D1. Cleared when the UTC day changes.
-let _witnessOverLimit = new Set<string>();
+// Pools found full by this isolate, refused without touching D1. Cleared when the UTC
+// day changes.
+let _witnessOverLimit = new Map<string, WitnessLimit | null>();
 let _witnessOverLimitDay = '';
 
 // Tests call this in beforeEach: the pool does not apply migrations, and a
 // per-test D1 instance does not keep a table the memo thinks exists.
 export function clearWitnessSchemaCache(): void {
 	_witnessSchemaEnsuredPromise = null;
-	_witnessOverLimit = new Set<string>();
+	_witnessAnchorSchemaPromise = null;
+	_witnessOverLimit = new Map();
 	_witnessOverLimitDay = '';
+	_witnessRowsRead = 0;
+	_witnessReads = new Map();
 }
 
-// Mirrors migrations-witness/0001_witness_checkpoints.sql and
-// 0002_accounts_and_usage.sql. Keep them in step.
+// Mirrors migrations-witness/0001 to 0006 (0005 through
+// ensureWitnessAnchorSchema). Keep them in step.
 export async function ensureWitnessSchema(env: Env): Promise<void> {
 	if (!env.WITNESS_DB) return;
 	if (_witnessSchemaEnsuredPromise) return _witnessSchemaEnsuredPromise;
@@ -6015,6 +6428,20 @@ export async function ensureWitnessSchema(env: Env): Promise<void> {
 				PRIMARY KEY (day, pool)
 			)`,
 		).run();
+		// 0006: the changes of the witness's own signing key. Insert-only.
+		await env.WITNESS_DB!.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_handovers (
+				sequence   INTEGER PRIMARY KEY CHECK (sequence >= 1),
+				statement  TEXT NOT NULL,
+				created_at TEXT NOT NULL
+			)`,
+		).run();
+		// 0005: the receipt batches. A checkpoint POST needs none of these tables,
+		// so failing to create them is logged and never fails it; the batch job and
+		// its routes ensure them again for themselves.
+		await ensureWitnessAnchorSchema(env).catch((err: unknown) => {
+			console.error(`WITNESS_ANCHOR_SCHEMA_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+		});
 	})().catch((err) => {
 		_witnessSchemaEnsuredPromise = null;
 		throw err;
@@ -6049,6 +6476,20 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 function hasExactlyMembers(o: Record<string, unknown>, members: string[]): boolean {
 	const keys = Object.keys(o).sort();
 	return keys.length === members.length && keys.every((k, i) => k === members[i]);
+}
+
+// How many member names a JSON text has, and how many members its parsed value has: they
+// differ exactly when some object names a member twice. The text has been parsed, so it is
+// valid JSON, where a string is followed by a colon only if it is a name.
+function namesInJson(text: string): number {
+	let n = 0;
+	for (const m of text.matchAll(/"(?:[^"\\]|\\.)*"[ \t\r\n]*(:?)/g)) if (m[1]) n++;
+	return n;
+}
+function membersIn(v: unknown): number {
+	if (typeof v !== 'object' || v === null) return 0;
+	const values = Object.values(v);
+	return (Array.isArray(v) ? 0 : values.length) + values.reduce<number>((n, x) => n + membersIn(x), 0);
 }
 
 // Rate-limit key from CF-Connecting-IP only. X-Original-IP is client-settable
@@ -6088,8 +6529,55 @@ export function witnessClientKey(raw: string | null): string {
 	return n.slice(0, 4).map((x) => x.toString(16)).join(':') + '::/64';
 }
 
+// The /56 and the /48 that hold a client key which is an IPv6 /64; none for any other.
+export function witnessNetworks(clientKey: string): [string, string] | [null, null] {
+	const m = /^([0-9a-f]+:[0-9a-f]+:[0-9a-f]+:)([0-9a-f]+)::\/64$/.exec(clientKey);
+	return m ? [`${m[1]}${(parseInt(m[2], 16) & 0xff00).toString(16)}::/56`, `${m[1]}:/48`] : [null, null];
+}
+
+// OpenAPI: the answer to a witness log's checkpoint that was refused.
+function witnessLogRefusalResponse(description: string, status: 409 | 422) {
+	return { description, content: { 'application/json': { schema: {
+		type: 'object',
+		required: ['error', 'message', 'latest'],
+		properties: {
+			error:   { type: 'string', enum: (Object.keys(WITNESS_LOG_REFUSALS) as WitnessLogRefusal[]).filter((e) => witnessLogRefusalStatus(e) === status) },
+			message: { type: 'string' },
+			latest:  { description: 'The latest receipt of the log, or null when there is none.', oneOf: [{ '$ref': '#/components/schemas/WitnessReceipt' }, { type: 'null' }] },
+			docs:    { type: 'string' },
+		},
+	} } } };
+}
+
+interface WitnessConsistency { from_count: number; path: string[] }
+
+function isWitnessLog(sessionId: unknown): boolean {
+	return typeof sessionId === 'string' && WITNESS_LOG_ID.test(sessionId);
+}
+
+// The proof as it stands in the body: its shape and size, before anything is hashed,
+// verified or looked up. Null when malformed.
+function readWitnessConsistency(v: unknown): WitnessConsistency | null {
+	if (!isPlainObject(v) || !hasExactlyMembers(v, WITNESS_CONSISTENCY_MEMBERS)) return null;
+	const { from_count, path } = v;
+	if (typeof from_count !== 'number' || !Number.isSafeInteger(from_count) || from_count < 1) return null;
+	if (!Array.isArray(path) || path.length < 1 || path.length > WITNESS_CONSISTENCY_MAX_PATH) return null;
+	return path.every((p) => typeof p === 'string' && WITNESS_HASH.test(p)) ? { from_count, path } : null;
+}
+
+// Why a witness log's new checkpoint gets no receipt, or null when it extends `latest`.
+async function witnessLogRefusal(count: number, lastEntryHash: string, latest: { count: number; last_entry_hash: string } | null, proof: WitnessConsistency | undefined): Promise<WitnessLogRefusal | null> {
+	if (latest === null) return proof === undefined ? null : 'consistency_from_count_mismatch';
+	if (count < latest.count) return 'count_behind_latest';
+	if (count === latest.count) return 'other_log_at_count';
+	if (proof === undefined) return 'consistency_proof_required';
+	if (proof.from_count !== latest.count) return 'consistency_from_count_mismatch';
+	const bytes = (tagged: string) => fromHex(tagged.slice('sha256:'.length));
+	return (await consistencyHolds(latest.count, bytes(latest.last_entry_hash), count, bytes(lastEntryHash), proof.path.map(bytes))) ? null : 'consistency_proof_invalid';
+}
+
 type WitnessCheckResult =
-	| { ok: true; checkpoint: Record<string, unknown>; x: string; count: number }
+	| { ok: true; checkpoint: Record<string, unknown>; x: string; count: number; proof?: WitnessConsistency }
 	| { ok: false; error: string };
 
 // Spec §2 checks 2–6, in order; the first failure is the answer.
@@ -6106,10 +6594,13 @@ async function verifyWitnessSubmission(body: Record<string, unknown>): Promise<W
 		typeof ts !== 'string' || !WITNESS_TS.test(ts) || !Number.isFinite(Date.parse(ts)) ||
 		typeof session_id !== 'string' || session_id.length < 1 || session_id.length > 128 ||
 		typeof kid !== 'string' || !WITNESS_B64U_32.test(kid) ||
-		typeof sig !== 'string' || !WITNESS_B64U_64.test(sig)
+		typeof sig !== 'string' || !WITNESS_B64U_64.test(sig) ||
+		(isWitnessLog(session_id) && count > WITNESS_LOG_MAX_COUNT)
 	) {
 		return { ok: false, error: 'bad_checkpoint_field' };
 	}
+	const proof = Object.hasOwn(body, 'consistency') ? readWitnessConsistency(body.consistency) : undefined;
+	if (proof === null) return { ok: false, error: 'bad_consistency' };
 
 	const jwk = body.public_key_jwk;
 	if (!isPlainObject(jwk) || !hasExactlyMembers(jwk, WITNESS_JWK_MEMBERS) || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') {
@@ -6136,61 +6627,89 @@ async function verifyWitnessSubmission(body: Record<string, unknown>): Promise<W
 	}
 	if (!valid) return { ok: false, error: 'bad_signature' };
 
-	return { ok: true, checkpoint: cp, x, count };
+	return { ok: true, checkpoint: cp, x, count, proof };
 }
 
 // Machine-readable copy of spec sections 2–4 and 6, served at /v1/witness/spec.
 const WITNESS_SPEC_DOC = {
 	name:    'Headless Oracle checkpoint witness',
-	version: 'witness-spec/0.6.1',
+	version: 'witness-spec/0.7',
 	changelog: [
 		'0.6: adds the opt-in paid lane (submit.paid_lane), declared by the request header Witness-Spec: 0.6. A client that does not send that header sees 0.5 behaviour unchanged.',
 		'0.6.1: additive. A paid checkpoint gets a signed payment attestation (submit.paid_lane.attestation), served beside the receipt and at GET /v1/witness/checkpoints/{checkpoint_id}/payment, and the witness publishes alarm counters for unsettled or unstored payments. The request header stays Witness-Spec: 0.6; receipts are unchanged.',
+		'0.7: additive. Every receipt, those issued before 0.7 included, is put in a signed batch whose hash is timestamped in Bitcoin through OpenTimestamps (anchors), served at GET /v1/witness/anchor and /v1/witness/anchors. Free use is counted per log key instead of in one pool (submit.daily_cap): an anonymous POST over its key\'s allowance gets 429 quota_exceeded, which only accounts got before 0.7, or under the paid lane the 402 challenge; so does one over the new limits per client address and on new log keys. The request header stays Witness-Spec: 0.6. A checkpoint of a witness log (a session_id that begins with "wl1-") gets a receipt only when it is proved to extend the log\'s latest one (submit.witness_logs), and that receipt carries two signed fields more, extends_count and extends_receipt_sha256. Those receipts and the batch statements are signed by a key used for nothing else (keys). A session_id that begins with "wl", digits and "-" in any other form is refused. The receipts of every other session, and every other existing request and response, are unchanged; but one address may read a limited number of rows a day (query.daily_reads). GET /v1/witness/checkpoints takes latest=1 for the newest receipt only (query.latest).',
 	],
 	purpose: 'An operator sends signed chain checkpoints to the witness, which records each one and signs a receipt saying when it saw it. ' +
 		'The witness attests only "at time T, I received this checkpoint, validly signed by the key with this thumbprint". ' +
-		'It does not attest who owns the key, nor that the records are true.',
+		'It does not attest who owns the key, that the records are true, nor that every action was recorded.',
 	base_url: 'https://api.headlessoracle.com',
 	base_url_note: 'https://api.headlessoracle.com and https://headlessoracle.com serve the same /v1/witness/* paths.',
+	unknown_fields: 'A verifier accepts members it does not know in a receipt, a batch statement or a key handover if their values are strings, and includes them in the signature check. A change that an older verifier must not overlook gets a new type.',
+	origins: {
+		log:       'The origin of a witness log is its log ID: <kid>/<session_id>.',
+		batch_log: 'The origin of the log of batches is "headlessoracle.com/witness/batches"; its leaf data are the bytes of the statements, in order of batch.',
+		reserved:  'Both names are reserved for co-signatures by other witnesses. None are issued yet.',
+	},
 	submit: {
 		method: 'POST',
 		path:   '/v1/witness/checkpoints',
 		content_type: 'application/json',
 		max_body_bytes: WITNESS_MAX_BODY_BYTES,
-		body: '{ "checkpoint": <SignedCheckpoint>, "public_key_jwk": { "kty":"OKP", "crv":"Ed25519", "x":"<base64url raw 32-byte key>" } }',
+		body: '{ "checkpoint": <SignedCheckpoint>, "public_key_jwk": { "kty":"OKP", "crv":"Ed25519", "x":"<base64url raw 32-byte key>" } }, and for a witness log\'s second and later checkpoints also "consistency": { "from_count": <number>, "path": ["sha256:<hex>", ...] } (see witness_logs)',
 		checkpoint: '{ v, type:"checkpoint", session_id, count, last_entry_hash, ts, kid, sig }: Ed25519 over the RFC 8785 (JCS) bytes of the checkpoint without sig; sig is base64url without padding (64 bytes, 86 chars), never hex; kid is the bare RFC 7638 thumbprint of the Ed25519 public key. The legacy "ed25519/..." kid scheme is not accepted.',
 		checks: [
-			{ order: 1, error: 'bad_request', rule: 'Content-Type starts with application/json, and the body (read as bytes) is at most 4096 bytes and is a JSON object with exactly the members checkpoint and public_key_jwk.' },
+			{ order: 1, error: 'bad_request', rule: 'Content-Type starts with application/json, and the body (read as bytes) is at most 4096 bytes and is a JSON object with exactly the members checkpoint and public_key_jwk. Only a witness log\'s body (see witness_logs) may also have the member consistency, and in it no object may name a member twice.' },
+			{ order: 1.2, error: 'unknown_log_version', rule: `A checkpoint.session_id that begins with "wl", one or more digits and "-" matches ${WITNESS_LOG_ID.source}: "wl1-" and the base64url of 32 bytes, in the one spelling that ends in zero bits. Any other is refused, so that a later version of witness logs never gets a receipt under this one's rules.` },
 			{ order: 1.5, error: 'invalid_key', rule: 'Only when an Authorization header is sent (see accounts): it matches ^Bearer ho_live_[0-9a-f]{64}$ and names an active Evidence plan key. Failures: 401 invalid_key (malformed or unknown key), 402 payment_required (the key is not active), 403 witness_plan_required (the key is not an Evidence plan key), 503 witness_unavailable (the key store could not answer). Without the header this check is skipped.' },
 			{ order: 2, error: 'bad_checkpoint_shape', rule: 'checkpoint is an object with exactly the members v, type, session_id, count, last_entry_hash, ts, kid, sig.' },
-			{ order: 3, error: 'bad_checkpoint_field', rule: 'v === "evidence.action/1" and type === "checkpoint"; count is a JSON number with Number.isSafeInteger(count) && count >= 1; last_entry_hash matches ^sha256:[0-9a-f]{64}$; ts matches ^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$ and Date.parse(ts) is finite; session_id is a string of 1 to 128 chars; kid matches ^[A-Za-z0-9_-]{43}$; sig matches ^[A-Za-z0-9_-]{86}$.' },
+			{ order: 3, error: 'bad_checkpoint_field', rule: 'v === "evidence.action/1" and type === "checkpoint"; count is a JSON number with Number.isSafeInteger(count) && count >= 1; last_entry_hash matches ^sha256:[0-9a-f]{64}$; ts matches ^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$ and Date.parse(ts) is finite; session_id is a string of 1 to 128 chars; kid matches ^[A-Za-z0-9_-]{43}$; sig matches ^[A-Za-z0-9_-]{86}$. For a witness log count is also at most 2^39 (549755813888).' },
+			{ order: 3.5, error: 'bad_consistency', rule: `Only when consistency is sent: it is an object with exactly the members from_count (a safe integer of at least 1) and path (an array of 1 to ${WITNESS_CONSISTENCY_MAX_PATH} strings that match ^sha256:[0-9a-f]{64}$).` },
 			{ order: 4, error: 'bad_jwk', rule: 'public_key_jwk is an object with exactly the members kty, crv and x (any other member is rejected), kty is "OKP", crv is "Ed25519", and x matches ^[A-Za-z0-9_-]{43}$, decodes to 32 bytes and re-encodes to the same string.' },
 			{ order: 5, error: 'kid_mismatch', rule: 'base64url-nopad(SHA-256(UTF-8 of {"crv":"Ed25519","kty":"OKP","x":"<x>"})) equals checkpoint.kid.' },
 			{ order: 6, error: 'bad_signature', rule: 'Strict RFC 8032 Ed25519 verification of the 64 bytes obtained by base64url-decoding checkpoint.sig (not hex), over the UTF-8 JCS bytes of the checkpoint without sig. For this flat object JCS equals JSON.stringify with keys sorted and no whitespace.' },
 		],
-		check_failure: 'Checks run in order and fail closed on the first failure: 400 for every check except the key check (order 1.5), whose codes its rule lists. The body\'s error member is the code; other members may be present. Every 4xx carries docs, a link to this spec.',
+		check_failure: 'Checks run in order and fail closed on the first failure: 400 for every check except the key check (order 1.5), whose codes its rule lists. A witness log\'s checkpoint that passes them must also extend the latest one (409 or 422, see witness_logs). The body\'s error member is the code; other members may be present. Every 4xx carries docs, a link to this spec.',
+		last_entry_hash_meaning: 'last_entry_hash is opaque to the witness: it checks the format and never what the hash was made from. The writer\'s rule decides that. A session_id that begins with "wl1-" says the writer used the witness-log/1 rule: the hash is the RFC 6962 (SHA-256) tree root over the first count entries of a plain log. For those sessions alone the witness also checks that each new hash extends the one before (see witness_logs). It never sees the entries, so it cannot check that they are what the log says.',
+		witness_logs: {
+			applies_to: `Every checkpoint whose session_id matches ${WITNESS_LOG_ID.source}. No other session is affected.`,
+			hashing:    'Entries are hashed under "wl1-" in one way only, set out in the witness-log/1 specification of the chirindo package. Any change to how a log is split, hashed, sealed or made into a tree is a new number.',
+			rule: 'The witness signs a new checkpoint of a log only if it extends the latest one it signed for that (kid, session_id). The first needs no proof. Each later one carries consistency beside the signed checkpoint: from_count is the count of the latest one, and path is the RFC 6962 section 2.1.2 consistency proof from there to count, verified as RFC 9162 section 2.1.4.2 sets out against the stored hash and last_entry_hash. The proof holds hashes only, never entries, and is not signed or stored.',
+			receipt: 'The receipt then carries two more signed fields. extends_count: the count the checkpoint was shown to extend, as a decimal string, "0" for a log\'s first. extends_receipt_sha256: "sha256:" and the lowercase hex SHA-256 of the RFC 8785 (JCS) bytes of the receipt it extends, signature included, "" for a log\'s first. Both are present or neither is. A client refuses a receipt that names another one than it holds. received_at is always later than that of the receipt it extends. fork is always "false". A receipt of a witness log without these fields was signed before this rule and says nothing about it.',
+			refusals: {
+				status: 409,
+				status_of: { consistency_proof_invalid: 422 },
+				body:   '{ "error", "message", "latest": <the latest receipt of the log, or null when there is none>, "docs" }. Nothing is stored, no receipt is signed for the checkpoint, no x402 payment is settled for it, and it counts against no allowance.',
+				errors: WITNESS_LOG_REFUSALS,
+			},
+			recovery: 'Verify latest and compare it with your own log. If it fits, an answer was lost or another process of yours was faster: keep that receipt and send a proof from its count. If it does not fit, two versions of the log are being written, or the key was used elsewhere: stop.',
+			repeat:   'A repeat of any stored checkpoint, not only the latest, is answered 200 with its stored receipt, with or without consistency.',
+			shows:    'To whoever trusts this witness, all receipts of a log that carry extends_count are of one history: none was signed for a version that drops, changes or reorders entries signed for before. Each receipt names the one before it by hash, so the newest fixes all the earlier ones, and two receipts of one log that name different ones for the same place prove that the witness signed two versions.',
+			does_not_show: 'That the witness itself did not sign two versions. One receipt alone cannot show it. It shows when two people compare receipts, or when somebody who holds the whole log compares it with every receipt that GET /v1/witness/checkpoints lists.',
+		},
 		identity: 'A checkpoint\'s identity is (kid, session_id, count, last_entry_hash); ts and sig are not part of it.',
 		responses: {
 			'201': 'A new checkpoint was stored; the body is its new receipt.',
 			'200': 'The identity was already stored; the body is the stored receipt. Its checkpoint_ts and checkpoint_sha256 may differ from the request when the same head was checkpointed twice.',
 			'400': 'A check failed; error names it.',
 			'401': '{ "error": "invalid_key" }: an Authorization header was sent and is malformed or names no key.',
-			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the anonymous pool is used up, or the payment sent was not accepted.',
+			'402': '{ "error": "payment_required" }: the key is not active (for example, its subscription was cancelled). Under the paid lane only (see paid_lane), also an x402 challenge: the log key\'s free allowance is used up, the safety limit is reached (see daily_cap), or the payment sent was not accepted.',
 			'403': '{ "error": "witness_plan_required" }: the key is not an Evidence plan key.',
-			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or, for an account, { "error": "quota_exceeded", "upgrade": {...} } with Retry-After set to the seconds until 00:00 UTC.',
-			'503': '{ "error": "witness_unavailable" }: the store or key store is unavailable, or the anonymous daily cap is reached. When the cap is the reason, the body also carries upgrade (see upgrade). No receipt is ever returned for a checkpoint that was not stored.',
+			'409': 'Only for a witness log: the checkpoint is behind the latest one signed for it or beside it, or a proof from that one was not sent (see witness_logs).',
+			'422': 'Only for a witness log: consistency_proof_invalid, the proof sent does not show that the checkpoint extends the latest one (see witness_logs).',
+			'429': '{ "error": "RATE_LIMITED" } with Retry-After, or { "error": "quota_exceeded", "upgrade": {...} } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC: with no Authorization header, a free limit is used up and the member limit names it (see daily_cap); with one, the account has used its quota (see accounts).',
+			'503': '{ "error": "witness_unavailable", "reason", "message" }. reason "daily_limit": the safety limit over all anonymous callers is reached until 00:00 UTC (see daily_cap); "store_unavailable": the store or key store cannot answer, try again shortly; "try_again": the log or the witness\'s key changed while the request was handled, send it again now (Retry-After 1). { "error": "witness_key_unconfigured" } with Retry-After: only for a witness log, the witness has no key to sign its receipts with at the moment (see keys). With daily_limit the body also carries upgrade (see upgrade), limit "all_free" and retry_after_seconds, and Retry-After is set. No receipt is ever returned for a checkpoint that was not stored.',
 		},
 		paid_lane: {
-			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the POST behaves exactly as under witness-spec/0.5 and is never asked to pay.',
+			opt_in: 'Send the request header Witness-Spec: 0.6 on an anonymous POST (no Authorization header). Without that header, or with an Authorization header, the paid lane does not apply and the POST is never asked to pay for a checkpoint; over a limit it gets the 429 or 503 listed in responses.',
 			price:  'Per checkpoint, in USDC on Base: the checkpoint resource in x402.resources at https://headlessoracle.com/v5/pricing. Every 402 challenge carries the same amount.',
 			cases: [
-				'With an x402 payment (Payment-Signature for x402 v2, X-Payment for v1): the payment is verified at the checkpoint price, the checkpoint is stored with its payment, and only then is the payment settled, whatever the state of the anonymous pool; the row is not counted in that pool. The 201 carries Payment-Response (v2) or X-Payment-Response (v1) when the settlement succeeded. If the settlement fails after the row is stored, the receipt is still returned and payment.settlement is "failed": the checkpoint is not charged. A payment that is not accepted gets 402 payment_required with x402_error and the challenge, and nothing is stored.',
+				'With an x402 payment (Payment-Signature for x402 v2, X-Payment for v1): the payment is verified at the checkpoint price, the checkpoint is stored with its payment, and only then is the payment settled, whatever is left of the free limits in daily_cap; the row counts against neither. The 201 carries Payment-Response (v2) or X-Payment-Response (v1) when the settlement succeeded. If the settlement fails after the row is stored, the receipt is still returned and payment.settlement is "failed": the checkpoint is not charged. A payment that is not accepted gets 402 payment_required with x402_error and the challenge, and nothing is stored.',
 				'A direct on-chain payment (X-Payment as JSON with txHash) is already settled when it arrives. If its checkpoint cannot then be stored, the 503 leaves a record of the transaction for reconciliation, and a retry of the same checkpoint with the same transaction is accepted without a second payment; the same transaction is refused for any other checkpoint.',
-				'With no payment and the anonymous pool available: stored free, exactly as under 0.5.',
-				'With no payment and the anonymous pool used up: 402 payment_required carrying the x402 challenge (body x402Version 1 with accepts; headers Payment-Required for x402 v2 and X-Payment-Amount), plus upgrade, in place of the 503.',
+				'With no payment and neither free limit reached: stored free.',
+				'With no payment and the log key\'s free allowance used up, or the safety limit reached: 402 payment_required carrying the x402 challenge (body x402Version 1 with accepts; headers Payment-Required for x402 v2 and X-Payment-Amount), plus upgrade, in place of the 429 or the 503.',
 			],
 			repeat: 'A repeat POST of an already-stored checkpoint returns 200 with the stored receipt before any payment is verified, so it is never charged.',
-			payment_member: 'A 201 or 200 for a paid checkpoint, answered to a request that sent Witness-Spec: 0.6, carries an unsigned member payment beside the receipt fields: { resource, amount_units, amount_usdc, network, transaction, path ("cdp_facilitator" or "direct_onchain"), settlement ("settled", "failed" or "pending"), checkpoint_id, settlement_error? }. Deprecated since 0.6.1 in favour of payment_attestation, which is signed; kept for this version as a convenience. It is not one of receipt.fields and is not signed: verify over receipt.fields only. Free and keyed checkpoints, and any response to a request without the 0.6 header, carry no payment member. GET /v1/witness/checkpoints lists receipts without it.',
+			payment_member: 'A 201 or 200 for a paid checkpoint, answered to a request that sent Witness-Spec: 0.6, carries an unsigned member payment beside the receipt fields: { resource, amount_units, amount_usdc, network, transaction, path ("cdp_facilitator" or "direct_onchain"), settlement ("settled", "failed" or "pending"), checkpoint_id, settlement_error? }. Deprecated since 0.6.1 in favour of payment_attestation, which is signed; kept for this version as a convenience. It is not one of receipt.fields and is not signed: verify over receipt.fields only (and extends_count, in a witness log\'s receipt). Free and keyed checkpoints, and any response to a request without the 0.6 header, carry no payment member. GET /v1/witness/checkpoints lists receipts without it.',
 			attestation: {
 				what:  'A paid checkpoint whose settlement outcome is known gets a second signed object, the payment attestation: the witness\'s statement that this payment, with this outcome, was taken for the checkpoint whose receipt hashes to receipt_sha256. It is separate from the receipt; the receipt\'s bytes are unchanged.',
 				where: 'In the 201 or 200 to a 0.6 paid request, as the member payment_attestation beside the receipt fields; and at GET /v1/witness/checkpoints/{checkpoint_id}/payment (public, no auth): 200 { checkpoint_id, settlement, attestation }; 202 { checkpoint_id, settlement: "pending", attestation: null } with Retry-After while settlement is unresolved; 404 no_payment for an id with no paid checkpoint (every free or keyed checkpoint); 400 bad_request for an id that is not 64 lowercase hex.',
@@ -6218,44 +6737,51 @@ const WITNESS_SPEC_DOC = {
 			alarms: 'GET https://headlessoracle.com/v5/metrics/public carries witness_payments: { pending_over_1h, unstored_unconsumed, computed_at }, counted by the hourly payment sweep (null before its first run). pending_over_1h counts paid checkpoints still pending after an hour; unstored_unconsumed counts direct on-chain payments whose checkpoint was not stored and has not been stored by a retry. While either is above 0 the newest daily record at https://api.headlessoracle.com/record names the failed step witness_payments.',
 			checks: 'The checks above run first: a request that fails one is refused with its 4xx and no payment is verified.',
 		},
-		upgrade: 'Sent with 503 witness_unavailable when the anonymous daily cap is reached, and with 429 quota_exceeded: { plans: [{ plan, name, amount_usd, currency, billing, checkpoints_per_utc_day }] for custody_90d and custody_1y, checkout: { method, url, headers, body, then }, pricing }. checkout is the exact request that starts a purchase; nothing is bought without a person paying at the returned url.',
-		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag.',
+		upgrade: 'Sent with 429 quota_exceeded, and with 503 witness_unavailable when the safety limit over all anonymous callers is reached: { plans: [{ plan, name, amount_usd, currency, billing, checkpoints_per_utc_day }] for custody_90d and custody_1y, checkout: { method, url, headers, body, then }, pricing }. checkout is the exact request that starts a purchase; nothing is bought without a person paying at the returned url.',
+		fork: 'fork is "true" when, at insert time, a row with the same (kid, session_id, count) and a different last_entry_hash already exists. Two concurrent first submissions with different hashes can both get "false", so verifiers detect forks from the receipts, not from the flag. In a witness log a second hash at a count is refused instead (see witness_logs).',
 		append_only: 'Rows are never deleted, and no checkpoint or receipt field is ever updated. The one exception is a paid row\'s unsigned payment record, written once more when its settlement finishes (from "pending" to "settled" or "failed").',
 		rate_limit: `Best effort (counted per Cloudflare location, so it can over-admit): about 60 requests per minute per client address, applied separately to POST and to GET of checkpoints, taken from CF-Connecting-IP only (not X-Original-IP): an IPv4 address as is, an IPv6 address by its /64 prefix. A request without CF-Connecting-IP is counted under the single key "none". Requests with an Authorization header are limited instead at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address (counted before the body is read) and about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per account (after the key is checked), and carry X-RateLimit-Limit: ${WITNESS_ACCT_RATE_LIMIT_PER_MIN}. Fails open on a limiter error.`,
-		daily_cap: `Best effort: concurrent requests can exceed it slightly. Once ${formatCallsGrouped(WITNESS_DAILY_CAP)} (a launch limit; raised later) new anonymous witness rows have been stored in the current UTC day, an anonymous POST that would store a new row returns 503 witness_unavailable for the rest of that day. A POST with an Evidence plan key counts against that key's own quota instead (see accounts). The cap counts and blocks new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt.`,
+		daily_cap: `Free use, with no Authorization header, has these limits. Per log key: each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Per client address: ${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} over all its log keys, and ${WITNESS_ADDRESS_NEW_KEYS} log keys that this witness had never stored a checkpoint for. For the IPv6 networks around an address: ${formatCallsGrouped(WITNESS_NET56_DAILY_FREE)} for a /56, and ${formatCallsGrouped(WITNESS_NET48_DAILY_FREE)} with ${WITNESS_NET48_NEW_KEYS} such log keys for a /48. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). Of these ${WITNESS_SHARES_TEXT.replace(' of them', '')}, that day included, so that fresh keys cannot use up the day for the logs that were there. Everybody shares these last three limits, and somebody with several keys and network addresses can use them up; a free log then gets its next receipt later, and that receipt covers all its entries. An anonymous POST over the safety limit that would store a new row returns 503 witness_unavailable, over any other limit 429 quota_exceeded, until 00:00 UTC; both carry Retry-After, retry_after_seconds, upgrade, and limit, the code of the limit it met (see limits). Under the paid lane it gets the 402 challenge instead (see paid_lane). A checkpoint is counted in all its limits at once or in none, so requests that arrive together cannot pass a limit and a refusal uses up nothing. All of them count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota alone (see accounts), and a paid checkpoint counts against none.`,
+		limits: WITNESS_LIMITS,
+		client_address: 'CF-Connecting-IP as in rate_limit: an IPv4 address, or the /64 of an IPv6 address, whose /56 and /48 are counted as well (see daily_cap); requests without one share one address. People behind one office or cloud exit share its limits, and so do all Cloudflare Workers of other sites, which arrive from one address; an Evidence plan key is not counted by address. The counters hold the address only as a keyed hash that changes every UTC day.',
 		accounts: {
-			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and shares the anonymous daily cap.',
+			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and counts against the free limits (see daily_cap).',
 			quotas: {
 				evidence_starter: `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day.`,
 				evidence:         `Up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day.`,
 			},
-			quota_rule: 'Only a POST that stores a new row counts; a repeat POST of an already-stored checkpoint is free. Best effort: concurrent requests can exceed a quota slightly. Over the quota a POST that would store a new row returns 429 quota_exceeded, with Retry-After set to the seconds until 00:00 UTC.',
-			anonymous_cap: 'Account rows do not count against the anonymous daily cap, and that cap being reached does not block an account.',
+			quota_rule: 'Only a POST that stores a new row counts; a repeat POST of an already-stored checkpoint is free. Over the quota a POST that would store a new row returns 429 quota_exceeded, with Retry-After set to the seconds until 00:00 UTC.',
+			anonymous_cap: 'Account rows do not count against any free limit, by log key, by address or over all anonymous callers, and none of those being reached blocks an account.',
 			errors: {
-				'401': 'invalid_key: the header is not Bearer ho_live_ followed by 64 lowercase hex characters, or names no key. Never answered from the anonymous pool instead.',
+				'401': 'invalid_key: the header is not Bearer ho_live_ followed by 64 lowercase hex characters, or names no key. Never answered as an anonymous POST instead.',
 				'402': 'payment_required: the key is not active.',
 				'403': 'witness_plan_required: the key exists but is not an Evidence plan key.',
 				'429': 'quota_exceeded: this key\'s daily quota is used; or RATE_LIMITED.',
 				'503': 'witness_unavailable: the key store could not answer, or the store is unavailable.',
 			},
-			receipts: 'Receipts are identical for both pools: the same fields, signed the same way. Nothing in a receipt says which pool stored it.',
+			receipts: 'Receipts are identical with and without an account: the same fields, signed the same way. Nothing in a receipt says which it was.',
 			rate_limit: `About ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} requests per minute per client address and per account.`,
 		},
 	},
 	query: {
 		method: 'GET',
-		path:   '/v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash>]',
+		path:   '/v1/witness/checkpoints?kid=<thumbprint>&session_id=<id>[&after=<count>:<last_entry_hash> | &latest=1]',
 		response: '200 { "kid", "session_id", "receipts": [...], "next_after"?: "<count>:<last_entry_hash>" }',
 		ordering: 'At most 500 receipts ordered by count, then last_entry_hash, strictly after the (count, last_entry_hash) pair in after (default: from the start).',
 		query_sql: 'WHERE kid=? AND session_id=? AND (count, last_entry_hash) > (?, ?) ORDER BY count, last_entry_hash LIMIT 501 (SQLite row-value comparison, so the index bounds the scan; the 501st row only signals that next_after is needed).',
+		incremental: 'To ask only for what is new, send after with the count and last_entry_hash of the newest receipt you hold: the answer has the receipts after it, or an empty list. It costs the witness the rows it returns, however long the log is.',
+		latest: 'latest=1 returns the newest receipt only, in the same form: receipts has one, or none for an unknown pair, and there is never a next_after. Newest is the one with the highest count, then the highest last_entry_hash. It costs one row however long the session is, counts as that in daily_reads, and is "no-store". It is for asking whether receipts still come. It does not go with after, and takes no value but 1: otherwise 400 bad_request. A witness that does not know it answers with the list: more than one receipt, or a next_after, tells you so.',
+		caching: 'A page of a witness log (a session_id that begins with "wl1-") that carries next_after never changes, because a log is only ever extended: it comes with Cache-Control "public, max-age=86400, immutable" and may be kept. The last page of a log is "no-store". Pages of other sessions are not cached: a receipt can land between two others.',
 		pagination: 'next_after is the pair of the last receipt returned, present only when more exist; clients MUST follow it.',
 		unknown: 'An unknown (kid, session_id) pair returns 200 with an empty list.',
-		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, or a malformed after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED with Retry-After.',
+		daily_reads: `One client address (an IPv4 address, or the /48 of an IPv6 address) may have ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows read for it per UTC day by this list and GET /v1/witness/anchors together: one row for each receipt returned and one more for a full page, one for latest=1, two for each batch, none for a page served from the cache. That is about twice the receipts of a year at 520 a day. Over it: 429 { "error": "quota_exceeded", "limit": "${WITNESS_READ_LIMIT}" } with Retry-After and retry_after_seconds set to the seconds until 00:00 UTC, and upgrade; go on then from the same after. A request with Authorization: Bearer <active Evidence plan key> is not counted and never refused for it. Counted in steps of about ${WITNESS_ADDRESS_READ_FLUSH} rows, so a little more may be read.`,
+		errors: 'A missing parameter, a kid not matching ^[A-Za-z0-9_-]{43}$, a session_id outside 1 to 128 chars, a malformed after, or a latest that is not 1 or comes with after returns 400 bad_request. A well-formed after is the decimal count (a safe integer >= 0), a colon, then a full last_entry_hash: ^\\d+:sha256:[0-9a-f]{64}$. If the store is unavailable it returns 503 witness_unavailable. 429: RATE_LIMITED, or quota_exceeded (see daily_reads), with Retry-After.',
 		access: 'Public, no auth, CORS *.',
 	},
 	receipt: {
 		type:   WITNESS_RECEIPT_TYPE,
 		fields: WITNESS_RECEIPT_FIELDS,
+		witness_log_fields: WITNESS_LOG_RECEIPT_FIELDS,
 		field_notes: {
 			type:              '"witness.checkpoint/1"; distinguishes this receipt from market-state receipts.',
 			witness:           '"headlessoracle.com"',
@@ -6264,25 +6790,97 @@ const WITNESS_SPEC_DOC = {
 			session_id:        'The checkpoint\'s session_id.',
 			count:             'The checkpoint\'s count as a decimal string.',
 			last_entry_hash:   'The checkpoint\'s last_entry_hash.',
-			checkpoint_ts:     'The checkpoint\'s ts.',
+			checkpoint_ts:     'The checkpoint\'s ts: the sender\'s own time. The witness checks its form only; received_at is the witness\'s time.',
 			checkpoint_sha256: 'sha256:<lowercase hex SHA-256 over the UTF-8 JCS bytes of the full signed checkpoint, sig included>',
 			fork:              '"true" or "false", set on a best-effort basis at issue time. It is not the detection mechanism; comparing receipts is.',
-			public_key_id:     'The id of the Headless Oracle signing key, currently key_2026_v1.',
+			public_key_id:     'The id of the key that signed it: for a witness log\'s receipt that of the witness\'s own key, first witness_2026_v1; for every other the Headless Oracle key, currently key_2026_v1 (see keys).',
+			extends_receipt_sha256: 'In the same receipts as extends_count: sha256:<lowercase hex SHA-256 of the UTF-8 JCS bytes of the receipt it extends, signature included>, or "" for the log\'s first.',
+			extends_count:     'Only in receipts whose session_id begins with "wl1-", and signed like the rest: how many entries the log\'s latest receipt covered when this checkpoint was shown to extend it, as a decimal string; "0" for the log\'s first (see submit.witness_logs).',
 			signature:         'Lowercase hex, 128 chars.',
 		},
 		all_values_are_strings: true,
 		signing: 'All fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. For a flat object whose values are all strings these bytes are identical to RFC 8785 JCS, so a verifier may use either.',
-		public_key: 'Take public_key (hex, 32 raw bytes) of the keys[] entry in GET https://api.headlessoracle.com/v5/keys whose key_id equals public_key_id, and pin it.',
+		public_key: 'Take public_key (hex, 32 raw bytes) of the keys[] entry whose key_id equals public_key_id, and pin it: in GET https://api.headlessoracle.com/v1/witness/keys for a witness log\'s receipt, in that or GET https://api.headlessoracle.com/v5/keys for any other.',
+	},
+	keys: {
+		method: 'GET',
+		path:   '/v1/witness/keys',
+		response: '200 { "keys": [{ key_id, algorithm, format, public_key, valid_from, valid_until, signs }], "handovers": [...] }: the witness\'s own key, then those it replaced, newest first, then the Headless Oracle key of /v5/keys; and every handover, oldest first (empty until the first change of key). signs lists what the key signs: "witness_log_receipts" and "batch_statements", or "other_receipts" and "payment_attestations". Public, no auth, under the same rate limit as GET of checkpoints. 503 witness_unavailable when the store cannot answer.',
+		own_key: 'Receipts of witness logs and all batch statements are signed by a key that is used for nothing else. Every other receipt, and every payment attestation, is signed by the Headless Oracle key.',
+		rule:   'Each receipt and each batch statement names the key that signed it in public_key_id, and is never signed again: after a change of key the earlier ones still verify under the key they name. Ask this route on every check, not only when a key is unknown: otherwise a holder of a receipt forged with a stolen key never learns of the theft.',
+		handover: {
+			type:   WITNESS_HANDOVER_TYPE,
+			fields: WITNESS_HANDOVER_FIELDS,
+			field_notes: {
+				sequence:                 'Decimal string, from 1 with no gaps.',
+				previous_handover_sha256: 'sha256:<hex SHA-256 of the JCS bytes of the handover before, signatures included>, or "" for the first.',
+				from_key:                 'The key it replaces, and to_key the new one: 64 lowercase hex. A new key and its id were never used before. An id matches ^[A-Za-z0-9_.-]{1,64}$.',
+				algorithm:                '"ed25519"',
+				reason:                   '"planned", "key_lost" or "key_stolen".',
+				effective_at:             'Date.toISOString() form. No receipt by from_key is dated at or after it, none by to_key before it.',
+				last_batch:               'The number of the last batch of the witness\'s chain made before the change, and last_batch_sha256 its statement\'s hash; "0" and "" when there was no batch yet. The next batch, signed by to_key, names that hash as its previous_batch_sha256.',
+				next_key_sha256:          'sha256:<hex SHA-256 of the 32 raw bytes of the key that will come after to_key>, whose private half is kept offline. Never a key that is or was in use.',
+				from_signature:           'By from_key over the JCS bytes without from_signature and signature. Only for a planned change; otherwise "".',
+				signature:                'By to_key over the JCS bytes without signature, from_signature included. Both signatures are lowercase hex, 128 chars.',
+			},
+			valid:  'Only if from_key is the last key you hold, sequence and previous_handover_sha256 continue the chain, the SHA-256 of to_key is the pledge that came with from_key (pinned with your verifier, or next_key_sha256 of the handover before), to_key and to_key_id are new, and the signatures verify as reason asks. A key pinned in a newer release of your verifier overrides any handover.',
+			old_receipts: 'After "planned" or "key_lost" a receipt by the old key counts if its received_at is before effective_at. After "key_stolen" it counts only if it is in a batch of the chain that ends at last_batch_sha256, or in a batch signed by a later key, or is named, directly or through other receipts, by a receipt signed by a later key. Set any other aside, list it and go on.',
+			conflict: 'Two different valid handovers from one key: accept neither, and keep both as proof.',
+			making:  'For a planned change the witness first puts every receipt in a batch of the old key, then stores the handover in one step with that: from then on the old key signs nothing. After a theft the operator checks the batches first and names the last genuine one; no handover is signed without that number.',
+		},
+	},
+	anchors: {
+		what: `Every ten minutes the receipts that have no batch yet, at most ${WITNESS_ANCHOR_MAX_RECEIPTS}, oldest first, go into one Merkle tree; while more are waiting, one run makes up to ${WITNESS_ANCHOR_MAX_BATCHES}. The witness signs a statement about its root, and the SHA-256 of that statement is submitted to the public OpenTimestamps calendars, which commit it to Bitcoin, usually within hours. Receipts issued before 0.7 were batched the same way when it was deployed; created_at says when.`,
+		promise: 'Every receipt issued since batch 1 is in a batch within 24 hours of its received_at, and usually within minutes. One that is not is a fault of the witness: keep the receipt as proof. A receipt with no batch is served as 202 not_anchored_yet.',
+		statement: {
+			type:   WITNESS_ANCHOR_TYPE,
+			fields: WITNESS_ANCHOR_FIELDS,
+			field_notes: {
+				type:                  '"witness.anchor/1". A verifier checks type first, so a statement is never read as a receipt.',
+				batch:                 'The batch\'s number as a decimal string, from 1 with no gaps.',
+				tree:                  '"rfc6962-sha256": RFC 6962 section 2.1. A leaf is SHA-256(0x00 || the RFC 8785 (JCS) bytes of the full receipt, signature included); a node is SHA-256(0x01 || left || right).',
+				receipts:              'How many receipts the batch holds, as a decimal string, at least 1. Publishing these counts shows how many receipts the witness signs.',
+				root:                  'sha256:<lowercase hex of the tree\'s root>.',
+				previous_batch_sha256: 'sha256:<lowercase hex SHA-256 of the previous statement\'s bytes>, or "" for batch 1.',
+				created_at:            'ISO-8601 UTC: when the batch was made, by the witness\'s clock. Never earlier than a received_at in the batch.',
+				public_key_id:         'The id of the witness\'s own key that signed it (see keys).',
+				signature:             'Lowercase hex, 128 chars.',
+			},
+			all_values_are_strings: true,
+			signing: 'The receipt rule: all fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex.',
+			bytes:   'The statement\'s bytes are the JCS bytes of the object with its signature. Their SHA-256 is what is timestamped.',
+		},
+		routes: {
+			'GET /v1/witness/anchor?kid=&session_id=&count=&last_entry_hash=': 'The proof for one receipt. 200 { type: "witness.anchor-proof/1", receipt, leaf_index, path, batch, ots: { status, bitcoin_heights, bitcoin_block_time?, proof_base64 } }; 202 { status: "not_anchored_yet", retry_after_seconds } with Retry-After while the receipt has no batch; 404 no_receipt.',
+			'GET /v1/witness/anchors?after=<batch>': `Statements in order, at most ${WITNESS_ANCHORS_PAGE_SIZE}: { anchors: [{ batch, sha256, ots_status, bitcoin_heights }], next_after? }. next_after is present only when more exist.`,
+			'GET /v1/witness/anchors/<batch>.json': 'The statement\'s exact bytes. 404 no_batch.',
+			'GET /v1/witness/anchors/<batch>.ots': 'The OpenTimestamps proof for those bytes, named <batch>.json.ots so that `ots verify <batch>.json.ots` finds <batch>.json beside it. 404 no_batch; 404 no_proof while no calendar has taken the batch.',
+			'GET /v1/witness/anchors/<batch>/leaves': '{ batch, leaves: ["sha256:<hex>", ...] } in leaf order. 404 no_batch.',
+		},
+		errors: 'A missing or malformed parameter is 400 bad_request, another method 405, a store failure 503 witness_unavailable. Public, no auth, under the same rate limit as GET of checkpoints.',
+		ots_status: {
+			pending:  'A calendar took the batch and Bitcoin does not hold it yet as far as the witness has read. It rests on the calendars\' word.',
+			complete: 'The proof ends in the Bitcoin block at the height in bitcoin_heights. The witness compared the merkle root it ends in with the one a public block explorer gives for that block; that stays the explorer\'s word until you compare it with the block\'s header yourself. bitcoin_block_time, ISO-8601 UTC, is that block\'s time, also the explorer\'s word: it is not part of what is signed.',
+			failed:   'No calendar has taken the batch, or it was made a moment ago and is being submitted. proof_base64 is null. It is submitted again every hour.',
+		},
+		verify: [
+			'Verify the receipt and the statement, each under the pinned key that its public_key_id names, and check both types.',
+			'Hash the receipt as a leaf, recompute the root from it, leaf_index, receipts and path (RFC 9162 section 2.1.3.2), and require it to equal root.',
+			'Check that the .ots file commits to the SHA-256 of the statement\'s bytes, then compare the merkle root it ends in with the header of the Bitcoin block it names. Only then does the receipt reach Bitcoin; until then say "claims block N".',
+		],
+		shows:         'A receipt in a confirmed batch existed before that block was mined, whoever holds the witness\'s key today. A receipt made later cannot be fitted into a confirmed batch, and a saved proof still checks if the witness is gone.',
+		does_not_show: 'That the witness returned every receipt it issued, or that received_at is exact: the block shows only that the receipt is not newer than it. Bitcoin shows only that a receipt existed before the block, so a receipt whose received_at is much older than its batch must not be read as proof of the older date.',
 	},
 	honest_limits: {
-		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key. It does not prove who controls the key, that the records are true, or that they were written at the times they carry.',
+		what_a_receipt_is: 'A witness receipt is Headless Oracle\'s signed statement that at received_at it was shown a checkpoint signed by the key with that thumbprint; it is only as reliable as Headless Oracle and its signing key, except that once its batch is confirmed in Bitcoin (see anchors) it is also shown to have existed before that block. It does not prove who controls the key, that the records are true, that every action was recorded, or that they were written at the times they carry.',
 		what_it_adds: 'A cut-off tail, or a rewrite by the key holder (edit, delete or reorder, then re-sign and re-link), of any history up to the last witnessed checkpoint, made after that checkpoint was witnessed, is detected when the chain is compared with the witness\'s receipts. Edits, reordering, and deletions other than cutting off the tail, made by anyone without the signing key, are already detected by the chain and its signatures, with no witness. Cutting off the tail is not detected by the chain alone, whoever does it.',
 		does_not_detect: [
+			'An action, or a whole run, that was never written to the log. Compare the number of records with a second source, such as the payment provider\'s list or the scheduler\'s.',
 			'Records after the last witnessed checkpoint, which can be cut off or rewritten undetectably.',
 			'A history rewritten before it was first witnessed (compare received_at with the records\' ts: that gap is the exposure window).',
 			'A session the operator never presents, because the verifier looks up only the session_id of the chain it was given, and a rewrite under a new session_id or a new key starts with no receipts.',
-			'Unwitnessed periods: a failed checkpoint never blocks a tool call, a killed process writes no final checkpoint, and because the witness accepts checkpoints from anyone without an account, anyone can use up the rate limit or the daily cap and leave other operators\' checkpoints unwitnessed until it resets.',
-			'A wrong witness: nothing here lets a verifier detect Headless Oracle omitting receipts from a query, signing a false received_at, losing stored rows, or the theft of its signing key; receipts are not kept in a public append-only log with consistency proofs.',
+			'Unwitnessed periods: a failed checkpoint never blocks a tool call, a killed process writes no final checkpoint, and because the witness accepts checkpoints from anyone without an account, anyone can use up the rate limit, or, with checkpoints under enough different keys, the safety limit over all anonymous callers, and leave other operators\' checkpoints unwitnessed until it resets. The free allowance of a log key can be used up only by checkpoints that key signed.',
+			'A wrong witness, in these ways. Nothing here lets a verifier detect Headless Oracle omitting receipts from a query or never batching one. A false received_at is not detected if it is off by no more than the time between the receipt and its batch, normally minutes; a larger backdating shows only as a batch made long after the received_at it holds, which is also what an outage looks like, and what every receipt issued before batch 1 looks like. Losing stored rows shows only to someone who kept the receipt, a later one of the same witness log, its proof or its batch\'s leaves. A receipt that is not yet in a confirmed batch rests on Headless Oracle\'s word, and whoever steals its signing key can sign new receipts, but cannot fit one into a batch already confirmed. The batches are chained and public, but there is no independent copy of them, so save the ones you rely on.',
 		],
 		honest_cases_that_verify_tampered: [
 			'A chain file exported before its session ended verifies TAMPERED once later checkpoints are witnessed, because it looks truncated; verify the complete session file.',
@@ -6290,7 +6888,7 @@ const WITNESS_SPEC_DOC = {
 		],
 		sidecar: 'Verifying against a sidecar file trusts the operator who supplied it. Only querying the witness is independent of the operator.',
 		dropped_receipts: 'Receipts are individually signed but the list is not: a mirror, proxy or modified client can drop receipts, hiding a cut-off tail or rewrite after the last receipt it returns. Pinning the witness key does not detect a dropped receipt; query https://api.headlessoracle.com directly.',
-		key_rotation: 'After a key rotation /v5/keys lists only the new key; receipts signed under an earlier key verify only against a copy pinned before rotation.',
+		key_rotation: 'The witness\'s own key changes by a signed handover, and /v1/witness/keys keeps every earlier one (see keys). For the Headless Oracle key, which signs the receipts of other sessions, /v5/keys lists only the newest after a rotation; receipts signed under an earlier one verify only against a copy pinned before.',
 		independence: 'The witness is operated by Headless Oracle, which also publishes the gate software. It is independent of the operator, not of Headless Oracle.',
 		storage_ceiling: 'The witness store is a database with a fixed size ceiling and rows are never deleted. If it fills, new checkpoints are refused with 503 until capacity is added; checkpoints already stored stay readable.',
 		privacy: 'Anyone who knows a (kid, session_id) pair can read that session\'s checkpoint counts and times. No arguments, results or records are ever sent to the witness.',
@@ -6322,7 +6920,7 @@ export async function readWitnessBody(request: Request): Promise<Uint8Array | nu
 
 type WitnessJson = (body: unknown, status?: number, extraHeaders?: Record<string, string>) => Response;
 
-// H4a: what an agent can buy when a witness pool is used up: the two Evidence
+// H4a: what an agent can buy when a witness limit is reached: the two Evidence
 // plans, their prices and daily checkpoint limits, and the exact checkout call.
 // Every figure is a projection of REFEREE_PRICES and EVIDENCE_PLAN_QUOTA. A
 // function, not a const, so nothing here is read before those are initialised.
@@ -6355,7 +6953,7 @@ function witnessUpgrade() {
 // transaction, and the x402 ledger row written at verification has it too.
 async function recordUnstoredPayment(env: Env, identity: string, payment: Record<string, unknown>, reason: 'write_failed' | 'lost_race'): Promise<void> {
 	const tx = String(payment.transaction ?? '');
-	console.error(`WITNESS_PAID_UNSTORED reason=${reason} identity=${identity} tx=${tx}`);
+	console.error(`WITNESS_PAID_UNSTORED reason=${reason} identity=${JSON.stringify(identity)} tx=${tx}`); // the session_id in it is the caller's text
 	try {
 		// B-445 T3: the metadata lets the payment sweep count unconsumed records
 		// from one list call, without reading each value.
@@ -6488,6 +7086,459 @@ export async function runWitnessPaymentSweep(env: Env, now: Date = new Date()): 
 	return health;
 }
 
+// ─── Receipt batches tied to Bitcoin (witness spec v0.7, witness-log/1 §4) ──
+// Every ten minutes the receipts that have no batch yet go into one RFC 6962
+// tree. The witness signs a statement about its root and the statement's SHA-256
+// is submitted to the OpenTimestamps calendars. The job runs from the minute
+// cron only: a checkpoint POST neither calls it nor waits for it.
+//
+// No receipt can be passed over, however late its row lands and whatever received_at it
+// carries: the job goes by the order in which rows landed. SQLite gives a new row the
+// rowid above all others, and no row is ever deleted, so a late one is always after every
+// row a batch has seen. Each batch stores through_rowid: up to there every row has a
+// batch. The next run starts after it and reads two rows per receipt, however large the
+// table is. 16 batches of 100 an hour hold 38,400 receipts a day; within that a receipt
+// waits less than a day, and the watchdog names one that has waited six hours.
+const WITNESS_NO_BATCH_SQL =
+	`c.rowid > ? AND NOT EXISTS (SELECT 1 FROM witness_anchor_leaves AS l WHERE l.checkpoint_sha256 = c.checkpoint_sha256)`;
+const WITNESS_ANCHOR_SELECT_SQL =
+	`SELECT * FROM (SELECT c.rowid AS id, c.kid, c.session_id, c.count, c.last_entry_hash, c.checkpoint_sha256, c.received_at, c.receipt_json
+	   FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL} ORDER BY c.rowid LIMIT ?)
+	 ORDER BY received_at, kid, session_id, count, last_entry_hash`;
+
+// The last parameter is how many changes of key this run knows of. With one more in the
+// store its key signs no batch any longer: receipts is then NULL, which the column refuses,
+// and the whole transaction fails.
+const WITNESS_ANCHOR_INSERT_SQL =
+	`INSERT INTO witness_anchors (batch, statement, statement_sha256, receipts, leaves, through_rowid, created_at)
+	 SELECT ?1, ?2, ?3, CASE WHEN (SELECT COUNT(*) FROM witness_handovers) = ?8 THEN ?4 END, ?5, ?6, ?7`;
+// One bound parameter for the whole batch (D1 allows about 100 per statement):
+// a JSON array of checkpoint_sha256 values, whose position is the leaf index.
+// Rows written: 1 per receipt, since the table has no rowid and no second index.
+// A batch adds 6 more from its insert to its confirmed proof (measured: the
+// statement, the proof row, and two updates of that row and its index entry), at
+// most 384 times a day.
+const WITNESS_ANCHOR_LEAVES_SQL =
+	`INSERT INTO witness_anchor_leaves (checkpoint_sha256, batch, leaf_index) SELECT value, ?, key FROM json_each(?)`;
+
+// The queries above, for tests that measure their cost (see witnessSql).
+export function witnessAnchorSql(): { select: string; insertAnchor: string; insertLeaves: string } {
+	return { select: WITNESS_ANCHOR_SELECT_SQL, insertAnchor: WITNESS_ANCHOR_INSERT_SQL, insertLeaves: WITNESS_ANCHOR_LEAVES_SQL };
+}
+
+let _witnessAnchorSchemaPromise: Promise<void> | null = null;
+
+// Mirrors migrations-witness/0005_receipt_anchors.sql. Keep them in step.
+async function ensureWitnessAnchorSchema(env: Env): Promise<void> {
+	if (_witnessAnchorSchemaPromise) return _witnessAnchorSchemaPromise;
+	const db = env.WITNESS_DB!;
+	_witnessAnchorSchemaPromise = db.batch([
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchors (
+				batch            INTEGER PRIMARY KEY CHECK (batch >= 1),
+				statement        TEXT NOT NULL,
+				statement_sha256 TEXT NOT NULL,
+				receipts         INTEGER NOT NULL,
+				leaves           TEXT NOT NULL,
+				through_rowid    INTEGER NOT NULL,
+				created_at       TEXT NOT NULL
+			)`,
+		),
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchor_leaves (
+				checkpoint_sha256 TEXT PRIMARY KEY,
+				batch             INTEGER NOT NULL,
+				leaf_index        INTEGER NOT NULL
+			) WITHOUT ROWID`,
+		),
+		db.prepare(
+			`CREATE TABLE IF NOT EXISTS witness_anchor_ots (
+				batch           INTEGER PRIMARY KEY,
+				status          TEXT NOT NULL,
+				proof           TEXT,
+				bitcoin_heights TEXT NOT NULL,
+				bitcoin_block_time TEXT,
+				created_at      TEXT NOT NULL,
+				submitted_at    TEXT,
+				updated_at      TEXT NOT NULL,
+				detail          TEXT
+			)`,
+		),
+		db.prepare(`CREATE INDEX IF NOT EXISTS idx_witness_anchor_open ON witness_anchor_ots (status, batch) WHERE status != 'complete'`),
+	]).then(() => undefined).catch((err) => {
+		_witnessAnchorSchemaPromise = null;
+		throw err;
+	});
+	return _witnessAnchorSchemaPromise;
+}
+
+interface WitnessAnchorCandidate { id: number; checkpoint_sha256: string; received_at: string; receipt_json: string }
+
+// The next receipts without a batch, and the rowid up to which every row has one once they
+// do. A receipt stamped by a clock ahead of `now` is left for a later run.
+async function selectUnbatched(db: D1Database, after: number, now: Date): Promise<{ rows: WitnessAnchorCandidate[]; through: number; more: boolean }> {
+	const { results, meta } = await db.prepare(WITNESS_ANCHOR_SELECT_SQL).bind(after, WITNESS_ANCHOR_MAX_RECEIPTS).all<WitnessAnchorCandidate>();
+	await noteWitnessRowsRead(db, meta, now);
+	const at = now.toISOString();
+	const rows = results.filter((r) => r.received_at <= at);
+	const waiting = results.filter((r) => r.received_at > at).map((r) => r.id - 1);
+	return { rows, through: Math.min(...waiting, Math.max(after, ...results.map((r) => r.id))), more: results.length === WITNESS_ANCHOR_MAX_RECEIPTS };
+}
+
+export interface WitnessAnchorRunResult {
+	batch:                number | null; // the newest batch this run made
+	receipts:             number;        // in all the batches it made
+	lost_race:            boolean;
+	submitted:            number[];
+	upgraded:             { batch: number; bitcoin_heights: number[] }[];
+	still_pending:        number;
+	external_subrequests: number;
+}
+
+// Submits a batch's digest and returns the update for its proof row. The guard on
+// status means a run that raced another never replaces a proof with an older one.
+async function submitWitnessAnchor(db: D1Database, batch: number, statementSha256: string, now: Date, fetchFn: HoFetch): Promise<{ ok: boolean; update: D1PreparedStatement }> {
+	const digest = fromHex(statementSha256.slice('sha256:'.length));
+	const subs = (await submitDigest(digest, OTS_CALENDARS, fetchFn)).map(pendingOnly);
+	const proof = proofFromSubmissions(digest, subs);
+	const at = now.toISOString();
+	if (!proof) {
+		const detail = `no calendar accepted the digest: ${subs.map((s) => `${s.calendar} ${s.error}`).join('; ')}`;
+		console.error(`WITNESS_ANCHOR_SUBMIT_FAILED batch=${batch} ${detail}`);
+		return { ok: false, update: db.prepare(`UPDATE witness_anchor_ots SET detail = ?, updated_at = ? WHERE batch = ? AND status = 'failed'`).bind(detail, at, batch) };
+	}
+	return {
+		ok: true,
+		update: db.prepare(`UPDATE witness_anchor_ots SET status = 'pending', proof = ?, submitted_at = ?, updated_at = ?, detail = NULL WHERE batch = ? AND status = 'failed'`)
+			.bind(hoBytesToBase64(proof), at, at, batch),
+	};
+}
+
+interface WitnessAnchorHead { batch: number; statement: string; statement_sha256: string; through_rowid: number; created_at: string }
+const WITNESS_ANCHOR_HEAD_SQL = `SELECT batch, statement, statement_sha256, through_rowid, created_at FROM witness_anchors ORDER BY batch DESC LIMIT 1`;
+
+// Builds one batch from `rows` and stores it. Null when another run took the
+// batch number or one of the receipts first: this run then stored nothing.
+async function storeWitnessAnchor(db: D1Database, signer: WitnessSigner, handovers: readonly WitnessHandover[], prev: WitnessAnchorHead | null, rows: WitnessAnchorCandidate[], through: number, clock: Date): Promise<WitnessAnchorHead | null> {
+	const newest = rows[rows.length - 1].received_at;
+	// A key signs nothing dated before it took over, even if this clock is behind.
+	const keyStart = handovers[handovers.length - 1]?.effective_at;
+	const now = keyStart ? new Date(Math.max(clock.getTime(), Date.parse(keyStart))) : clock;
+	// The caller selects no receipt later than its clock. Signing a batch older
+	// than a receipt in it would be a false statement, so make none.
+	if (now.toISOString() < newest) throw new Error(`batch time ${now.toISOString()} is before a receipt's ${newest}`);
+	const enc = new TextEncoder();
+	const leaves = rows.map((r) => merkleLeaf(enc.encode(witnessJcs(JSON.parse(r.receipt_json)))));
+	const batch = (prev?.batch ?? 0) + 1;
+	const createdAt = now.toISOString();
+	const statement: Record<string, string> = {
+		type:                  WITNESS_ANCHOR_TYPE,
+		witness:               WITNESS_NAME,
+		batch:                 String(batch),
+		tree:                  WITNESS_ANCHOR_TREE,
+		receipts:              String(rows.length),
+		root:                  `sha256:${toHex(merkleRoot(leaves))}`,
+		previous_batch_sha256: prev?.statement_sha256 ?? '',
+		created_at:            createdAt,
+		public_key_id:         signer.id,
+	};
+	statement.signature = await signPayload(statement, signer.privateKey);
+	const bytes = witnessJcs(statement);
+	const sha = `sha256:${await sha256Hex(bytes)}`;
+	try {
+		// One transaction: the statement, its leaves and its proof row all land or
+		// none does. The proof row starts as 'failed' (no calendar holds it), so a
+		// run that dies before submitting leaves a batch the hourly upkeep submits.
+		await db.batch([
+			db.prepare(WITNESS_ANCHOR_INSERT_SQL).bind(batch, bytes, sha, rows.length, leaves.map(toHex).join(''), through, createdAt, handovers.length),
+			db.prepare(WITNESS_ANCHOR_LEAVES_SQL).bind(batch, JSON.stringify(rows.map((r) => r.checkpoint_sha256))),
+			db.prepare(`INSERT INTO witness_anchor_ots (batch, status, proof, bitcoin_heights, created_at, submitted_at, updated_at, detail) VALUES (?, 'failed', NULL, '[]', ?, NULL, ?, 'not submitted yet')`)
+				.bind(batch, createdAt, createdAt),
+		]);
+	} catch (err: unknown) {
+		// A lost race: the number is now taken by the run that won. Anything else,
+		// a receipt already in a batch included, is a fault and is thrown.
+		const taken = await db.prepare(`SELECT 1 AS one FROM witness_anchors WHERE batch = ?`).bind(batch).first();
+		if (taken) return null;
+		throw err;
+	}
+	return { batch, statement: bytes, statement_sha256: sha, through_rowid: through, created_at: createdAt };
+}
+
+// Resubmits batches no calendar took, then asks about pending proofs, both oldest
+// first, within the budget. Every write goes in one db.batch at the end: a run
+// that dies first repeats the work an hour later.
+async function runWitnessAnchorUpkeep(db: D1Database, now: Date, builtBatch: number | null, result: WitnessAnchorRunResult, external: () => number, fetchFn: HoFetch): Promise<void> {
+	const writes: D1PreparedStatement[] = [];
+	const { results: failed } = await db.prepare(
+		`SELECT o.batch, a.statement_sha256 FROM witness_anchor_ots AS o JOIN witness_anchors AS a ON a.batch = o.batch
+		 WHERE o.status = 'failed' AND o.status != 'complete' AND o.batch != ? ORDER BY o.batch LIMIT ?`,
+	).bind(builtBatch ?? 0, WITNESS_ANCHOR_RESUBMIT_BUDGET / OTS_CALENDARS.length).all<{ batch: number; statement_sha256: string }>();
+	for (const f of failed ?? []) {
+		const sub = await submitWitnessAnchor(db, f.batch, f.statement_sha256, now, fetchFn);
+		writes.push(sub.update);
+		// All calendars refused: the rest would meet the same answer.
+		if (!sub.ok) break;
+		result.submitted.push(f.batch);
+	}
+	const { results: pending } = await db.prepare(
+		`SELECT batch, proof FROM witness_anchor_ots
+		 WHERE status = 'pending' AND status != 'complete' AND submitted_at <= ? AND (submitted_at > ? OR batch % 24 = ?)
+		 ORDER BY batch LIMIT ?`,
+	).bind(
+		new Date(now.getTime() - WITNESS_ANCHOR_UPGRADE_MIN_AGE_MS).toISOString(),
+		new Date(now.getTime() - WITNESS_ANCHOR_PENDING_ALARM_MS).toISOString(),
+		now.getUTCHours(), WITNESS_ANCHOR_EXTERNAL_BUDGET,
+	).all<{ batch: number; proof: string }>();
+	const left = () => WITNESS_ANCHOR_EXTERNAL_BUDGET - external();
+	const skip = new Set<string>();
+	const blocks = new Map<number, OtsBlock | null>();
+	const blockAt = async (height: number) => {
+		if (!blocks.has(height)) blocks.set(height, await readBlock(height, fetchFn));
+		return blocks.get(height)!;
+	};
+	for (const p of pending ?? []) {
+		if (left() <= 0) break;
+		try {
+			const up = await upgradeCheckedProof(hoBase64ToBytes(p.proof), skip, left, blockAt, fetchFn);
+			if (up.errors.length > 0) console.error(`WITNESS_ANCHOR_UPGRADE_FAILED batch=${p.batch} ${up.errors.join('; ')}`);
+			if (!up.block) { result.still_pending++; continue; }
+			const heights = [up.block.height];
+			writes.push(db.prepare(`UPDATE witness_anchor_ots SET status = 'complete', proof = ?, bitcoin_heights = ?, bitcoin_block_time = ?, updated_at = ? WHERE batch = ? AND status = 'pending'`)
+				.bind(hoBytesToBase64(up.proof), JSON.stringify(heights), up.block.time, now.toISOString(), p.batch));
+			result.upgraded.push({ batch: p.batch, bitcoin_heights: heights });
+		} catch (err: unknown) {
+			// One unreadable proof must not stop the others.
+			result.still_pending++;
+			console.error(`WITNESS_ANCHOR_UPGRADE_FAILED batch=${p.batch} ${err instanceof Error ? err.message : 'unknown error'}`);
+		}
+	}
+	if (writes.length > 0) await db.batch(writes);
+}
+
+// One run: the batches (one in the hourly slot, else up to three while full ones
+// are waiting), their submissions, and in the hourly slot the upkeep. D1 calls,
+// all of them: at most ten, beside the schema check of a new isolate.
+// A failure to build is thrown only after the upkeep has had its turn.
+export async function runWitnessAnchorJob(env: Env, opts: { now?: Date; fetch?: HoFetch; upkeep?: boolean } = {}): Promise<WitnessAnchorRunResult> {
+	const result: WitnessAnchorRunResult = { batch: null, receipts: 0, lost_race: false, submitted: [], upgraded: [], still_pending: 0, external_subrequests: 0 };
+	if (!env.WITNESS_DB) return result;
+	const db = env.WITNESS_DB;
+	const started = opts.now ?? new Date();
+	const upkeep = opts.upkeep ?? started.getUTCMinutes() === WITNESS_ANCHOR_UPKEEP_MINUTE;
+	const baseFetch: HoFetch = opts.fetch ?? ((u, i) => fetch(u, i));
+	// The cap holds whatever the callers count. No redirect is followed: it could
+	// lead to a host that isCalendar refuses, and Workers counts each one.
+	const fetchFn: HoFetch = async (u, i) => {
+		if (result.external_subrequests >= WITNESS_ANCHOR_EXTERNAL_BUDGET) throw new Error('no external request left in this run');
+		result.external_subrequests++;
+		return baseFetch(u, { ...i, redirect: 'manual' });
+	};
+	await ensureWitnessSchema(env);
+	await ensureWitnessAnchorSchema(env);
+
+	let buildError: unknown = null;
+	try {
+		let handovers = await witnessHandovers(db);
+		let change = pendingWitnessKeyChange(env, handovers);
+		// The successor of a lost or stolen key takes over before anything else is signed.
+		if (change && change.reason !== 'planned') {
+			await changeWitnessKey(env, handovers, change, opts.now ?? new Date());
+			handovers = await witnessHandovers(db);
+			change = null;
+		}
+		// Without the witness's own key no batch is made; the watchdog says so.
+		const signer = await witnessSigner(env, handovers);
+		// Read before the receipts: if another run stores a batch in between, this
+		// one's batch number is taken and it stores nothing. That holds for each
+		// batch of a run, whose `prev` is then the one just stored.
+		let prev = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
+		for (let n = 0; signer && n < (upkeep ? 1 : WITNESS_ANCHOR_MAX_BATCHES); n++) {
+			const { rows, through, more } = await selectUnbatched(db, prev?.through_rowid ?? 0, opts.now ?? new Date());
+			if (rows.length === 0) break;
+			// created_at is read after the receipts, so it is never before one of them.
+			const stored = await storeWitnessAnchor(db, signer, handovers, prev, rows, through, opts.now ?? new Date());
+			if (!stored) { result.lost_race = true; break; }
+			prev = stored;
+			result.batch = stored.batch;
+			result.receipts += rows.length;
+			const sub = await submitWitnessAnchor(db, stored.batch, stored.statement_sha256, opts.now ?? new Date(), fetchFn);
+			await sub.update.run();
+			if (sub.ok) result.submitted.push(stored.batch);
+			if (!more) break;
+		}
+		// A planned change waits until every receipt is in a batch of the old key.
+		if (change) await changeWitnessKey(env, handovers, change, opts.now ?? new Date());
+	} catch (err: unknown) {
+		buildError = err;
+	}
+	if (upkeep) await runWitnessAnchorUpkeep(db, started, result.batch, result, () => result.external_subrequests, fetchFn);
+	if (buildError) throw buildError;
+	return result;
+}
+
+// For the watchdog: why the batches need a look, or null. A receipt over 2 hours
+// old without a batch counts only if no batch was made in the last hour, so a
+// backlog that is being worked through, as after the first deploy, is not named.
+async function witnessAnchorProblem(env: Env, now: Date): Promise<string | null> {
+	const db = env.WITNESS_DB!;
+	await ensureWitnessSchema(env);
+	await ensureWitnessAnchorSchema(env);
+	const handovers = await witnessHandovers(db);
+	const change = pendingWitnessKeyChange(env, handovers);
+	if (change) return `the change of the witness's signing key to ${change.to_key_id} is not made yet`;
+	if (!await witnessSigner(env, handovers)) return 'the witness has no signing key of its own (WITNESS_LOG_PRIVATE_KEY, WITNESS_LOG_KEY_ID), so it makes no batch and answers checkpoints of witness logs with 503';
+	const last = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
+	const problems: string[] = [];
+	// The oldest receipt without a batch, of those received from `since` on. (The plus keeps
+	// SQLite from walking the whole received_at index.)
+	const oldestWaiting = async (since: string): Promise<{ at: string; ms: number } | null> => {
+		const row = await db.prepare(`SELECT c.received_at AS at FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL} AND +c.received_at >= ? ORDER BY +c.received_at LIMIT 1`)
+			.bind(last?.through_rowid ?? 0, since).first<{ at: string }>();
+		return row && { at: row.at, ms: now.getTime() - Date.parse(row.at) };
+	};
+	const oldest = await oldestWaiting('');
+	const working = !!last && now.getTime() - Date.parse(last.created_at) <= 3600_000;
+	if (oldest && !working && oldest.ms > WITNESS_ANCHOR_UNBATCHED_ALARM_MS) {
+		problems.push(`a receipt of ${oldest.at} has no batch after 2h (newest batch: ${last ? `${last.batch}, ${last.created_at}` : 'none'})`);
+	} else if (oldest && last && oldest.ms > WITNESS_ANCHOR_LATE_ALARM_MS) {
+		// Receipts from before batch 1 are under no promise and may still be waiting their turn.
+		const first = await db.prepare(`SELECT created_at FROM witness_anchors WHERE batch = 1`).first<{ created_at: string }>();
+		const late = await oldestWaiting(first!.created_at);
+		if (late && late.ms > WITNESS_ANCHOR_LATE_ALARM_MS) {
+			problems.push(`a receipt of ${late.at} has no batch after 6h, though batches are being made; each is promised one within 24h`);
+		}
+	}
+	const { results: open } = await db.prepare(
+		`SELECT batch, status, created_at, detail FROM witness_anchor_ots
+		 WHERE status IN ('failed', 'pending') AND status != 'complete' AND created_at < ? ORDER BY batch LIMIT 1`,
+	).bind(new Date(now.getTime() - WITNESS_ANCHOR_PENDING_ALARM_MS).toISOString()).all<{ batch: number; status: string; created_at: string; detail: string | null }>();
+	if (open?.[0]) problems.push(`batch ${open[0].batch} of ${open[0].created_at} is still ${open[0].status} after 48h${open[0].detail ? `: ${open[0].detail}` : ''}`);
+	return problems.length > 0 ? problems.join('; ') : null;
+}
+
+// For the watchdog: which of the store's two alarm levels is passed, or null. In the hour
+// after midnight it still looks at the day before.
+async function witnessStoreProblem(db: D1Database, now: Date): Promise<string | null> {
+	const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+	const { results, meta } = await db.prepare(`SELECT day, n FROM witness_usage WHERE pool = 'rows-read' AND day IN (?, ?) ORDER BY n DESC LIMIT 1`)
+		.bind(day(now.getTime()), day(now.getTime() - 3600_000)).all<{ day: string; n: number }>();
+	const size = meta.size_after;
+	if (typeof size !== 'number') throw new Error('D1 gave no size');
+	const problems: string[] = [];
+	if (size >= WITNESS_DB_SIZE_ALARM_BYTES) problems.push(`the database holds ${formatCallsGrouped(size)} bytes, alarm level ${formatCallsGrouped(WITNESS_DB_SIZE_ALARM_BYTES)}`);
+	if (results[0] && results[0].n >= WITNESS_ROWS_READ_ALARM) problems.push(`at least ${formatCallsGrouped(results[0].n)} rows read on ${results[0].day}, alarm level ${formatCallsGrouped(WITNESS_ROWS_READ_ALARM)}`);
+	return problems.length > 0 ? problems.join('; ') : null;
+}
+
+// Seconds until the next run should have finished, for a receipt not batched yet.
+function witnessAnchorRetryAfter(now: Date): number {
+	const s = (now.getUTCMinutes() % WITNESS_ANCHOR_EVERY_MIN) * 60 + now.getUTCSeconds();
+	const run = WITNESS_ANCHOR_MINUTE * 60 + 60;
+	return s < run ? run - s : run - s + WITNESS_ANCHOR_EVERY_MIN * 60;
+}
+
+// GET /v1/witness/anchor, /v1/witness/anchors and /v1/witness/anchors/<batch>
+// (.json, .ots, /leaves). Null for any other path. The caller has the limiter.
+async function handleWitnessAnchors(request: Request, env: Env, url: URL, now: Date, wj: WitnessJson, rateLimit: () => Promise<Response | null>, listReads: (db: D1Database) => Promise<WitnessReads | Response | null>): Promise<Response | null> {
+	const file = /^\/v1\/witness\/anchors\/([^/]+?)(\.json|\.ots|\/leaves)$/.exec(url.pathname);
+	const one = url.pathname === '/v1/witness/anchor';
+	if (!one && !file && url.pathname !== '/v1/witness/anchors') return null;
+	if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+	const limited = await rateLimit();
+	if (limited) return limited;
+	const unavailable = () => wj(WITNESS_STORE_DOWN, 503);
+	const raw = (body: string | Uint8Array, headers: Record<string, string>) => new Response(body, {
+		headers: { 'Access-Control-Allow-Origin': '*', 'X-Oracle-Version': 'v5', 'X-RateLimit-Limit': String(WITNESS_RATE_LIMIT_PER_MIN), ...headers },
+	});
+
+	const p = url.searchParams;
+	const kid = p.get('kid') ?? '';
+	const sessionId = p.get('session_id') ?? '';
+	const count = p.get('count') ?? '';
+	const lastEntryHash = p.get('last_entry_hash') ?? '';
+	const after = p.get('after');
+	if (one && (!WITNESS_B64U_32.test(kid) || sessionId.length < 1 || sessionId.length > 128 ||
+		!/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count)) || !WITNESS_HASH.test(lastEntryHash))) {
+		return wj({ error: 'bad_request', message: 'kid, session_id, count and last_entry_hash are required, as they stand in the receipt.' }, 400);
+	}
+	if (file && !WITNESS_ANCHOR_BATCH.test(file[1])) return wj({ error: 'bad_request', message: 'The batch is a decimal number from 1.' }, 400);
+	if (!one && !file && after !== null && after !== '0' && !WITNESS_ANCHOR_BATCH.test(after)) {
+		return wj({ error: 'bad_request', message: 'after is a decimal batch number.' }, 400);
+	}
+
+	if (!env.WITNESS_DB) return unavailable();
+	const db = env.WITNESS_DB;
+	try {
+		await ensureWitnessSchema(env);
+		await ensureWitnessAnchorSchema(env);
+		if (one) {
+			const row = await db.prepare(
+				`SELECT c.receipt_json, l.leaf_index, a.statement, a.leaves, o.status, o.proof, o.bitcoin_heights, o.bitcoin_block_time
+				 FROM witness_checkpoints AS c
+				 LEFT JOIN witness_anchor_leaves AS l ON l.checkpoint_sha256 = c.checkpoint_sha256
+				 LEFT JOIN witness_anchors AS a ON a.batch = l.batch
+				 LEFT JOIN witness_anchor_ots AS o ON o.batch = l.batch
+				 WHERE c.kid = ? AND c.session_id = ? AND c.count = ? AND c.last_entry_hash = ?`,
+			).bind(kid, sessionId, Number(count), lastEntryHash)
+				.first<{ receipt_json: string; leaf_index: number | null; statement: string; leaves: string; status: string; proof: string | null; bitcoin_heights: string; bitcoin_block_time: string | null }>();
+			if (!row) return wj({ error: 'no_receipt', message: 'The witness holds no receipt with these four members.' }, 404);
+			if (row.leaf_index === null) {
+				const wait = witnessAnchorRetryAfter(now);
+				return wj({ status: 'not_anchored_yet', retry_after_seconds: wait }, 202, { 'Retry-After': String(wait) });
+			}
+			const leaves = row.leaves.match(/.{64}/g)!.map(fromHex);
+			return wj({
+				type:       WITNESS_ANCHOR_PROOF_TYPE,
+				receipt:    JSON.parse(row.receipt_json),
+				leaf_index: row.leaf_index,
+				path:       merklePath(leaves, row.leaf_index).map((h) => `sha256:${toHex(h)}`),
+				batch:      JSON.parse(row.statement),
+				ots: {
+					status: row.status, bitcoin_heights: JSON.parse(row.bitcoin_heights),
+					...(row.bitcoin_block_time ? { bitcoin_block_time: row.bitcoin_block_time } : {}),
+					proof_base64: row.proof,
+				},
+			});
+		}
+		if (!file) {
+			const reads = await listReads(db);
+			if (reads instanceof Response) return reads;
+			const { results, meta } = await db.prepare(
+				`SELECT a.batch, a.statement, a.statement_sha256, o.status, o.bitcoin_heights
+				 FROM witness_anchors AS a LEFT JOIN witness_anchor_ots AS o ON o.batch = a.batch
+				 WHERE a.batch > ? ORDER BY a.batch LIMIT ?`,
+			).bind(Number(after ?? 0), WITNESS_ANCHORS_PAGE_SIZE + 1).all<{ batch: number; statement: string; statement_sha256: string; status: string; bitcoin_heights: string }>();
+			await noteWitnessRowsRead(db, meta, now);
+			if (reads) await countWitnessAddressReads(db, reads, meta.rows_read);
+			const page = results.slice(0, WITNESS_ANCHORS_PAGE_SIZE);
+			const out: Record<string, unknown> = {
+				anchors: page.map((r) => ({ batch: JSON.parse(r.statement), sha256: r.statement_sha256, ots_status: r.status, bitcoin_heights: JSON.parse(r.bitcoin_heights) })),
+			};
+			if (results.length > page.length) out.next_after = page[page.length - 1].batch;
+			return wj(out);
+		}
+		const batch = Number(file[1]);
+		const noBatch = () => wj({ error: 'no_batch', message: 'There is no batch with this number yet.' }, 404);
+		if (file[2] === '.ots') {
+			const row = await db.prepare(`SELECT proof FROM witness_anchor_ots WHERE batch = ?`).bind(batch).first<{ proof: string | null }>();
+			if (!row) return noBatch();
+			if (!row.proof) return wj({ error: 'no_proof', message: 'No calendar has taken this batch yet; it is submitted again every hour.' }, 404);
+			// `ots verify 7.json.ots` looks for the stamped file by dropping .ots, and
+			// /v1/witness/anchors/7.json saves as 7.json.
+			return raw(hoBase64ToBytes(row.proof), { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${batch}.json.ots"`, 'Cache-Control': 'public, max-age=300' });
+		}
+		const row = await db.prepare(`SELECT statement, leaves FROM witness_anchors WHERE batch = ?`).bind(batch).first<{ statement: string; leaves: string }>();
+		if (!row) return noBatch();
+		// The stored bytes, never a rebuild: their SHA-256 is what was timestamped.
+		if (file[2] === '.json') return raw(row.statement, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400, immutable' });
+		return wj({ batch, leaves: row.leaves.match(/.{64}/g)!.map((h) => `sha256:${h}`) });
+	} catch (err: unknown) {
+		console.error(`WITNESS_ANCHOR_READ_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+		return unavailable();
+	}
+}
+
 // B-438 T2: the watchdog. Nothing else notices if GitHub stops running the M-1
 // snapshot job or the ho-radar monitors, so the worker checks both from what it
 // can already see: the newest checkpoint our own witness received for each
@@ -6500,6 +7551,13 @@ const WATCHDOG_WITNESS_WATCHES: readonly { name: string; step: string; kid: stri
 	{ name: 'm1', step: 'watchdog_m1', kid: 'JgXFlLtC88UAIK811_ptXkq5Lb_k6E1rCe0Auahg7G4', max_age_hours: 5 },
 ];
 const WATCHDOG_RADAR_STEP = 'watchdog_radar';
+// v0.7: a receipt over 2 hours old with no batch, or a batch whose proof is open
+// after 48 hours.
+const WATCHDOG_ANCHORS_STEP = 'watchdog_witness_anchors';
+// The witness store's size and rows read (witnessStoreProblem). /record is public and says
+// only that a level is passed; the figures go in the mail, since they would tell a flood
+// how far it has to go.
+const WATCHDOG_STORE_STEP = 'watchdog_witness_store';
 // Yesterday's radar summary is due by 06:00Z; before that the check stays on
 // the day before.
 const WATCHDOG_RADAR_DUE_HOUR_UTC = 6;
@@ -6625,7 +7683,7 @@ export function watchdogRadarDate(now: Date): string {
 export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch } = {}): Promise<WatchdogHealth> {
 	const now = opts.now ?? new Date();
 	const doFetch: HoFetch = opts.fetch ?? ((u, i) => fetch(u, i));
-	const failures: { step: string; message: string; blocked?: { detail: string } }[] = [];
+	const failures: { step: string; message: string; mailOnly?: string; blocked?: { detail: string } }[] = [];
 
 	const watch = WATCHDOG_WITNESS_WATCHES[0];
 	let newestAt: string | null = null;
@@ -6645,6 +7703,28 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 		}
 	} catch (err: unknown) {
 		failures.push({ step: watch.step, message: `the ${watch.name} checkpoint age could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
+	}
+
+	// v0.7: the receipt batches. An unbound store is already named above.
+	if (env.WITNESS_DB) {
+		try {
+			const problem = await witnessAnchorProblem(env, now);
+			if (problem !== null) failures.push({ step: WATCHDOG_ANCHORS_STEP, message: `witness receipt batches: ${problem} (see /v1/witness/anchors)` });
+		} catch (err: unknown) {
+			failures.push({ step: WATCHDOG_ANCHORS_STEP, message: `the witness receipt batches could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
+		}
+	}
+
+	if (env.WITNESS_DB) {
+		try {
+			const problem = await witnessStoreProblem(env.WITNESS_DB, now);
+			if (problem !== null) {
+				console.error(`WITNESS_STORE_ALARM ${problem}`);
+				failures.push({ step: WATCHDOG_STORE_STEP, message: 'the witness store has passed an alarm level for its size or for the rows read in a day', mailOnly: problem });
+			}
+		} catch (err: unknown) {
+			failures.push({ step: WATCHDOG_STORE_STEP, message: `the witness store's size and rows read could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
+		}
 	}
 
 	const radarDate = watchdogRadarDate(now);
@@ -6736,8 +7816,8 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 	};
 	await env.ORACLE_TELEMETRY.put('watchdog_health', JSON.stringify(health)).catch(() => {});
 
-	const steps = [watch.step, WATCHDOG_RADAR_STEP, WATCHDOG_MAILPOLLER_STEP];
-	const newlyFailed: { step: string; message: string; blocked?: { detail: string } }[] = [];
+	const steps = [watch.step, WATCHDOG_ANCHORS_STEP, WATCHDOG_STORE_STEP, WATCHDOG_RADAR_STEP, WATCHDOG_MAILPOLLER_STEP];
+	const newlyFailed: typeof failures = [];
 	if (env.HALT_ARCHIVE) {
 		await ensureHoRecordSchema(env);
 		const hdb = env.HALT_ARCHIVE;
@@ -6782,7 +7862,7 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 						subject: f.blocked ? `Headless Oracle watchdog: ${f.step} blocked on billing` : `Headless Oracle watchdog: ${f.step} failed`,
 						text:    f.blocked
 							? `${f.message}\n\n${f.blocked.detail}\n\nGitHub did not start the newest run's jobs (no runner, no steps), the way it stops jobs for billing: check Billing & plans in the GitHub account settings. Named under blocked_steps on https://headlessoracle.com/record, not as a failed step. It clears by itself on the first hourly run that finds the producer fresh. This mail is sent once when the step turns blocked, not on every run.`
-							: `${f.message}\n\nNamed as a failed step on https://headlessoracle.com/record. It clears by itself on the first hourly run that finds it fresh. This mail is sent once when the step turns failed, not on every run.`,
+							: `${f.message}${f.mailOnly ? `: ${f.mailOnly}` : ''}\n\nNamed as a failed step on https://headlessoracle.com/record. It clears by itself on the first hourly run that finds it fresh. This mail is sent once when the step turns failed, not on every run.`,
 					}),
 				});
 				if (!res.ok) {
@@ -6921,9 +8001,189 @@ export async function runDispatcher(env: Env, opts: { now?: Date; fetch?: HoFetc
 	return result;
 }
 
-// POST/GET /v1/witness/checkpoints and GET /v1/witness/spec. Returns null for
+// ─── The witness's signing keys (GET /v1/witness/keys) ──────────────────────
+type WitnessHandover = Record<string, string>;
+interface WitnessSigner { id: string; privateKey: string }
+
+const sha256Tagged = async (text: string): Promise<string> => `sha256:${await sha256Hex(text)}`;
+
+async function witnessHandovers(db: D1Database): Promise<WitnessHandover[]> {
+	const { results } = await db.prepare(`SELECT statement FROM witness_handovers ORDER BY sequence`).all<{ statement: string }>();
+	return results.map((h) => JSON.parse(h.statement));
+}
+
+// Public half per private key: deriving one takes milliseconds.
+const _witnessPublicKeys = new Map<string, string>();
+async function witnessPublicKey(privateKey: string): Promise<string> {
+	let pub = _witnessPublicKeys.get(privateKey);
+	if (!pub) _witnessPublicKeys.set(privateKey, (pub = toHex(await ed.getPublicKeyAsync(fromHex(privateKey)))));
+	return pub;
+}
+
+// A seed is used only if it is well formed and not the key that signs everything else.
+const usableWitnessKey = (env: Env, seed: string | undefined): seed is string => !!seed && /^[0-9a-f]{64}$/.test(seed) && seed !== env.ED25519_PRIVATE_KEY;
+
+// The configured private key of `publicKey`, whichever secret holds it: so the new key can
+// be moved from one secret to the other after a change without a gap.
+async function witnessPrivateKeyOf(env: Env, publicKey: string): Promise<string | null> {
+	for (const seed of [env.WITNESS_LOG_PRIVATE_KEY, env.WITNESS_LOG_NEXT_PRIVATE_KEY]) {
+		if (usableWitnessKey(env, seed) && await witnessPublicKey(seed) === publicKey) return seed;
+	}
+	return null;
+}
+
+// The change the owner has asked for in WITNESS_KEY_CHANGE and that is not made yet, or null.
+export function pendingWitnessKeyChange(env: Env, handovers: readonly WitnessHandover[]): WitnessHandover | null {
+	if (!env.WITNESS_KEY_CHANGE) return null;
+	let c: unknown = null;
+	// The parser's own message quotes the text, and the watchdog's messages are public.
+	try { c = JSON.parse(env.WITNESS_KEY_CHANGE); } catch { /* not an object */ }
+	const stolen = isPlainObject(c) && c.reason === 'key_stolen';
+	const members = stolen ? [...WITNESS_KEY_CHANGE_MEMBERS, 'last_batch'].sort() : WITNESS_KEY_CHANGE_MEMBERS;
+	if (!isPlainObject(c) || !hasExactlyMembers(c, members) || !WITNESS_HANDOVER_REASONS.includes(c.reason as string) || (stolen && !(typeof c.last_batch === 'string' && /^(0|[1-9]\d{0,14})$/.test(c.last_batch)))) {
+		throw new Error(`WITNESS_KEY_CHANGE needs exactly ${members.join(', ')}, and a reason of ${WITNESS_HANDOVER_REASONS.join(', ')}${stolen ? '; last_batch is the number of the last batch you have checked (OPERATOR_RUNBOOK.md section 12)' : ''}`);
+	}
+	return handovers.some((h) => h.to_key === c.to_key) ? null : c as WitnessHandover;
+}
+
+// The key that signs a witness log's receipts and the batch statements now, or null when
+// there is none to sign with. After a handover it is the new one: a receipt is never dated
+// before the handover's effective_at once that is stored, and none can be stored by the old
+// key any longer (WITNESS_LOG_INSERT_SQL, WITNESS_ANCHOR_INSERT_SQL). So a receipt's key and
+// the comparison of its received_at with effective_at always agree.
+async function witnessSigner(env: Env, handovers: readonly WitnessHandover[]): Promise<WitnessSigner | null> {
+	const change = pendingWitnessKeyChange(env, handovers);
+	if (change && change.reason !== 'planned') return null;
+	const inUse = await witnessKeyInUse(env, handovers);
+	const privateKey = inUse && await witnessPrivateKeyOf(env, inUse.public_key);
+	return privateKey ? { id: inUse.id, privateKey } : null;
+}
+
+// Whether `key` (hex) signed this statement: the JCS bytes without its signature.
+async function signedByWitnessKey({ signature, ...rest }: Record<string, string>, key: string): Promise<boolean> {
+	try {
+		return await ed.verifyAsync(fromHex(signature), new TextEncoder().encode(witnessJcs(rest)), fromHex(key), { zip215: false });
+	} catch {
+		return false;
+	}
+}
+
+// Why a chain of handovers must not be served or believed, or null. `pledge` is the one that
+// goes with the first from_key, as "sha256:<hex>". Members it does not know are accepted if
+// they are strings: they are under the signatures like the rest. These are the client's rules
+// (chirindo src/witness-log/handover.ts); test/fixtures/witness-handover-vectors.json holds
+// both to the same answers. A handover that clients refuse would leave them without a key.
+export async function witnessHandoverFault(handovers: readonly WitnessHandover[], pledge: string): Promise<string | null> {
+	const signedBy = (text: string, signature: string, key: string) =>
+		ed.verifyAsync(fromHex(signature), new TextEncoder().encode(text), fromHex(key), { zip215: false }).catch(() => false);
+	const pledgeOf = async (key: string) => `sha256:${await hoSha256HexBytes(fromHex(key))}`;
+	const [usedIds, usedKeys] = [new Set<string>(), new Set<string>()]; // the keys as their pledges
+	let last: WitnessHandover | null = null;
+	for (const [i, h] of handovers.entries()) {
+		const fault = (why: string) => `handover ${i + 1}: ${why}`;
+		if (!isPlainObject(h) || ![...WITNESS_HANDOVER_FIELDS, 'signature'].every((f) => Object.hasOwn(h, f)) || !Object.values(h).every((v) => typeof v === 'string')) return fault(`not the members of ${WITNESS_HANDOVER_TYPE}, all strings`);
+		if (h.type !== WITNESS_HANDOVER_TYPE || h.witness !== WITNESS_NAME || h.algorithm !== 'ed25519') return fault('another type, witness or algorithm');
+		if (![h.from_key, h.to_key].every((k) => /^[0-9a-f]{64}$/.test(k)) || ![h.from_key_id, h.to_key_id].every((id) => WITNESS_KEY_ID_FORM.test(id)) || !/^[0-9a-f]{128}$/.test(h.signature) || !WITNESS_HASH.test(h.next_key_sha256)) return fault('a key, an id, the pledge or the signature is malformed');
+		if (h.sequence !== String(i + 1) || h.previous_handover_sha256 !== (last ? await sha256Tagged(witnessJcs(last)) : '')) return fault('not the next one of the chain');
+		if (!WITNESS_HANDOVER_REASONS.includes(h.reason)) return fault('unknown reason');
+		if (new Date(h.effective_at).toString() === 'Invalid Date' || new Date(h.effective_at).toISOString() !== h.effective_at) return fault('effective_at is not a time');
+		if (!(h.last_batch === '0' ? h.last_batch_sha256 === '' : WITNESS_ANCHOR_BATCH.test(h.last_batch) && WITNESS_HASH.test(h.last_batch_sha256))) return fault('last_batch and its hash do not go together');
+		if (last && (h.from_key !== last.to_key || h.from_key_id !== last.to_key_id)) return fault('does not start from the key before');
+		if (last && h.effective_at <= last.effective_at) return fault('not later than the one before');
+		if (last && (Number(h.last_batch) < Number(last.last_batch) || (h.last_batch === last.last_batch && h.last_batch_sha256 !== last.last_batch_sha256))) return fault('last_batch does not go on from the one before');
+		const taking = await pledgeOf(h.to_key);
+		usedIds.add(h.from_key_id);
+		usedKeys.add(await pledgeOf(h.from_key));
+		if (usedKeys.has(taking) || usedIds.has(h.to_key_id)) return fault('the new key or its id was used before');
+		if (taking !== (last ? last.next_key_sha256 : pledge)) return fault('the new key is not the pledged one');
+		if (usedKeys.add(taking).has(h.next_key_sha256)) return fault('the pledge is for a key that is or was in use, so the key could never be changed again');
+		const { signature, ...signed } = h;
+		const { from_signature, ...body } = signed;
+		if (h.reason === 'planned' ? !/^[0-9a-f]{128}$/.test(from_signature) || !await signedBy(witnessJcs(body), from_signature, h.from_key) : from_signature !== '') return fault('a planned change needs the old key\'s signature, any other has none');
+		if (!await signedBy(witnessJcs(signed), signature, h.to_key)) return fault('the signature is not the new key\'s');
+		last = h;
+	}
+	return null;
+}
+
+// Stored only if nothing came in between: the newest batch is still the one the statement
+// names, every stored receipt is dated before effective_at, and for a planned change no
+// receipt is without a batch. The primary key allows one statement per sequence.
+const WITNESS_HANDOVER_INSERT_SQL =
+	`INSERT OR IGNORE INTO witness_handovers (sequence, statement, created_at)
+	 SELECT ?1, ?2, ?3 WHERE COALESCE((SELECT MAX(batch) FROM witness_anchors), 0) = ?4
+	   AND COALESCE((SELECT MAX(received_at) FROM witness_checkpoints), '') < ?5
+	   AND (?6 != 'planned' OR NOT EXISTS (SELECT 1 FROM witness_checkpoints AS c WHERE ${WITNESS_NO_BATCH_SQL.replace('?', '?7')}))`;
+
+// Makes the change of key: fills in the statement, signs it, checks it as a verifier would
+// and stores it. Here and not on the owner's machine because the key in use exists only as a
+// secret of this worker, and because only here can the last batch of the old key be named
+// and closed in one step. If a receipt or a batch came in between, a later run tries again.
+async function changeWitnessKey(env: Env, handovers: readonly WitnessHandover[], change: WitnessHandover, clock: Date): Promise<void> {
+	const db = env.WITNESS_DB!;
+	const head = await db.prepare(WITNESS_ANCHOR_HEAD_SQL).first<WitnessAnchorHead>();
+	const newest = await db.prepare(`SELECT MAX(received_at) AS t FROM witness_checkpoints`).first<{ t: string | null }>();
+	const last = handovers[handovers.length - 1];
+	const after = [newest?.t, last?.effective_at].map((t) => (t ? Date.parse(t) + 1 : 0));
+	const effectiveAt = new Date(Math.max(clock.getTime(), ...after)).toISOString();
+	const inUse = await witnessKeyInUse(env, handovers);
+	// Without the old key's secret the newest batch shows which key that was.
+	const newestBatch = head ? JSON.parse(head.statement) as Record<string, string> : null;
+	if (inUse ? inUse.id !== change.from_key_id || inUse.public_key !== change.from_key
+		: newestBatch && (newestBatch.public_key_id !== change.from_key_id || !await signedByWitnessKey(newestBatch, change.from_key))) throw new Error('WITNESS_KEY_CHANGE does not start from the key in use');
+	if (change.reason === 'key_stolen' && change.last_batch !== String(head?.batch ?? 0)) throw new Error(`WITNESS_KEY_CHANGE says that batch ${change.last_batch} is the last genuine one, and the store's newest is ${head?.batch ?? 0} (OPERATOR_RUNBOOK.md section 12)`);
+	if (change.to_key_id === env.PUBLIC_KEY_ID) throw new Error('to_key_id in WITNESS_KEY_CHANGE is the id of the key that signs everything else');
+	const toKey = await witnessPrivateKeyOf(env, change.to_key);
+	if (!toKey) throw new Error('WITNESS_LOG_NEXT_PRIVATE_KEY is not the private half of to_key in WITNESS_KEY_CHANGE');
+	const body: WitnessHandover = {
+		type: WITNESS_HANDOVER_TYPE, witness: WITNESS_NAME, algorithm: 'ed25519', ...change,
+		sequence:                 String(handovers.length + 1),
+		previous_handover_sha256: last ? await sha256Tagged(witnessJcs(last)) : '',
+		effective_at:             effectiveAt,
+		last_batch:               String(head?.batch ?? 0),
+		last_batch_sha256:        head?.statement_sha256 ?? '',
+	};
+	const fromKey = change.reason === 'planned' ? await witnessPrivateKeyOf(env, change.from_key) : null;
+	const statement: WitnessHandover = { ...body, from_signature: fromKey ? await signPayload(body, fromKey) : '' };
+	statement.signature = await signPayload(statement, toKey);
+	const fault = await witnessHandoverFault([...handovers, statement], env.WITNESS_FIRST_PLEDGE_SHA256 ?? '');
+	if (fault) throw new Error(`the change of the witness's key was not made: ${fault}`);
+	const stored = await db.prepare(WITNESS_HANDOVER_INSERT_SQL)
+		.bind(handovers.length + 1, witnessJcs(statement), clock.toISOString(), head?.batch ?? 0, effectiveAt, change.reason, head?.through_rowid ?? 0).run();
+	console.log(JSON.stringify({ event: 'WITNESS_KEY_CHANGE', stored: stored.meta.changes === 1, to_key_id: change.to_key_id, reason: change.reason, last_batch: body.last_batch }));
+}
+
+// The public half of the witness's own key, or null before it has one.
+async function witnessKeyInUse(env: Env, handovers: readonly WitnessHandover[]): Promise<{ id: string; public_key: string } | null> {
+	const last = handovers[handovers.length - 1];
+	if (last) return { id: last.to_key_id, public_key: last.to_key };
+	const [id, seed] = [env.WITNESS_LOG_KEY_ID, env.WITNESS_LOG_PRIVATE_KEY];
+	return id && WITNESS_KEY_ID_FORM.test(id) && id !== env.PUBLIC_KEY_ID && usableWitnessKey(env, seed) ? { id, public_key: await witnessPublicKey(seed) } : null;
+}
+
+// What GET /v1/witness/keys serves: the witness's own key, those it replaced, newest first,
+// and the key of /v5/keys, which signs everything else.
+export async function witnessKeys(env: Env, handovers: readonly WitnessHandover[]) {
+	const own = ['witness_log_receipts', 'batch_statements'];
+	const entry = (key_id: string, public_key: string, valid_from: string | null, valid_until: string | null, signs: string[]) => ({ key_id, algorithm: 'Ed25519', format: 'hex', public_key, valid_from, valid_until, signs });
+	const inUse = await witnessKeyInUse(env, handovers);
+	const past = handovers.map((h, i) => entry(h.from_key_id, h.from_key, i ? handovers[i - 1].effective_at : null, h.effective_at, own)).reverse();
+	return {
+		keys: [
+			...(inUse ? [entry(inUse.id, inUse.public_key, handovers[handovers.length - 1]?.effective_at ?? null, null, own)] : []),
+			...past,
+			entry(env.PUBLIC_KEY_ID || 'key_2026_v1', env.ED25519_PUBLIC_KEY || '', env.PUBLIC_KEY_VALID_FROM || '2026-01-01T00:00:00Z', env.PUBLIC_KEY_VALID_UNTIL || null, ['other_receipts', 'payment_attestations']),
+		],
+		handovers,
+	};
+}
+
+// POST/GET /v1/witness/checkpoints, GET /v1/witness/spec, /v1/witness/keys and the receipt batches
+// (GET /v1/witness/anchor and /v1/witness/anchors*). Returns null for
 // any other path so the caller's 404 handling applies.
-async function handleWitness(request: Request, env: Env, url: URL, now: Date, json: WitnessJson): Promise<Response | null> {
+// hoRecord: Headless Oracle's own daily record, handed over in process and never by a
+// header. It is counted by itself and is under no address's limits.
+async function handleWitness(request: Request, env: Env, url: URL, now: Date, json: WitnessJson, hoRecord = false): Promise<Response | null> {
 	// The binding exposes no remaining count or reset time, so witness responses
 	// carry only the limit; json()'s daily-quota defaults would misdescribe it.
 	// A POST with an Authorization header is under the account limiter, so its
@@ -6937,7 +8197,8 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		r.headers.delete('X-RateLimit-Reset');
 		return r;
 	};
-	const unavailable = () => wj({ error: 'witness_unavailable' }, 503);
+	const unavailable = () => wj(WITNESS_STORE_DOWN, 503);
+	const tryAgain = () => wj({ ...witnessUnavailable('try_again'), retry_after_seconds: 1 }, 503, { 'Retry-After': '1' });
 	const clientKey = witnessClientKey(request.headers.get('CF-Connecting-IP'));
 
 	// Workers Rate Limiting binding: no KV write per request. Counts are kept per
@@ -6964,6 +8225,19 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
 		return wj(WITNESS_SPEC_DOC);
 	}
+	if (url.pathname === '/v1/witness/keys') {
+		if (request.method !== 'GET') return wj({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+		const limited = await rateLimited(env.WITNESS_GET_RL, 'WITNESS_GET_RL', clientKey);
+		if (limited) return limited;
+		if (!env.WITNESS_DB) return unavailable();
+		try {
+			await ensureWitnessSchema(env);
+			return wj(await witnessKeys(env, await witnessHandovers(env.WITNESS_DB)), 200, { 'Cache-Control': 'public, max-age=300' });
+		} catch (err: unknown) {
+			console.error(`WITNESS_KEYS_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
+			return unavailable();
+		}
+	}
 	// B-445 T3: the stored payment attestation of a paid checkpoint, public.
 	const payMatch = /^\/v1\/witness\/checkpoints\/([^/]+)\/payment$/.exec(url.pathname);
 	if (payMatch) {
@@ -6989,6 +8263,25 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			return unavailable();
 		}
 	}
+	// The day's rows of the two lists. Not for an active Evidence key, which neither meets the
+	// limit nor uses up the address's. Null: not counted.
+	const listReads = async (db: D1Database): Promise<WitnessReads | Response | null> => {
+		const auth = request.headers.get('Authorization');
+		if (auth !== null && WITNESS_KEY_HEADER.test(auth)) {
+			const read = await readKeyRecord(await sha256Hex(auth.slice('Bearer '.length)), env).catch(() => null);
+			if (read?.state === 'found' && read.record.status === 'active' && EVIDENCE_PLANS.has(read.record.plan ?? '')) return null;
+		}
+		const reads = await witnessAddressReads(env, db, now, witnessNetworks(clientKey)[1] ?? clientKey);
+		if (reads.stored + reads.pending < WITNESS_ADDRESS_ROWS_READ) return reads;
+		const retryAfter = secondsToUtcMidnight(now);
+		return wj({
+			error: 'quota_exceeded', limit: WITNESS_READ_LIMIT,
+			message: `This network address (an IPv6 one with its whole /48) has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows of receipts and batches this UTC day, the most one may for free. It resets at 00:00 UTC; go on then from the same after. Everybody behind the address shares this: another address, or an Evidence plan key, can go on now.`,
+			retry_after_seconds: retryAfter, upgrade: witnessUpgrade(),
+		}, 429, { 'Retry-After': String(retryAfter) });
+	};
+	const anchors = await handleWitnessAnchors(request, env, url, now, wj, () => rateLimited(env.WITNESS_GET_RL, 'WITNESS_GET_RL', clientKey), listReads);
+	if (anchors) return anchors;
 	if (url.pathname !== '/v1/witness/checkpoints') return null;
 
 	if (request.method === 'GET') {
@@ -6999,8 +8292,12 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const kid = p.get('kid');
 		const sessionId = p.get('session_id');
 		const after = p.get('after');
+		const latest = p.get('latest');
 		if (kid === null || sessionId === null || !WITNESS_B64U_32.test(kid) || sessionId.length < 1 || sessionId.length > 128) {
 			return wj({ error: 'bad_request' }, 400);
+		}
+		if (latest !== null && (latest !== '1' || after !== null)) {
+			return wj({ error: 'bad_request', message: 'latest=1 asks for the newest receipt only. It takes no other value and does not go with after.' }, 400);
 		}
 		let afterCount = 0;
 		let afterHash = '';
@@ -7011,13 +8308,31 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			afterHash = after.slice(sep + 1);
 			if (!Number.isSafeInteger(afterCount)) return wj({ error: 'bad_request' }, 400);
 		}
+		const isLog = isWitnessLog(sessionId);
+		const cacheKey = witnessPageCacheKey(kid, sessionId, afterCount, afterHash);
+		const pageHeaders = { 'Cache-Control': WITNESS_FULL_PAGE_CACHE };
+		if (isLog && latest === null) {
+			// Only the body is kept: the other headers are this caller's own.
+			const hit = await caches.default.match(cacheKey).catch(() => undefined);
+			if (hit) return new Response(hit.body, { headers: wj(null, 200, pageHeaders).headers });
+		}
 		if (!env.WITNESS_DB) return unavailable();
 		try {
 			await ensureWitnessSchema(env);
+			const reads = await listReads(env.WITNESS_DB);
+			if (reads instanceof Response) return reads;
+			if (latest !== null) {
+				const { results, meta } = await env.WITNESS_DB.prepare(WITNESS_LATEST_SQL).bind(kid, sessionId).all<{ receipt_json: string }>();
+				await noteWitnessRowsRead(env.WITNESS_DB, meta, now);
+				if (reads) await countWitnessAddressReads(env.WITNESS_DB, reads, meta.rows_read);
+				return wj({ kid, session_id: sessionId, receipts: results.map((r) => JSON.parse(r.receipt_json)) }, 200, { 'Cache-Control': 'no-store' });
+			}
 			// One extra row tells us whether a next page exists.
-			const { results } = await env.WITNESS_DB.prepare(WITNESS_PAGE_SQL)
+			const { results, meta } = await env.WITNESS_DB.prepare(WITNESS_PAGE_SQL)
 				.bind(kid, sessionId, afterCount, afterHash, WITNESS_PAGE_SIZE + 1)
 				.all<{ count: number; last_entry_hash: string; receipt_json: string }>();
+			await noteWitnessRowsRead(env.WITNESS_DB, meta, now);
+			if (reads) await countWitnessAddressReads(env.WITNESS_DB, reads, meta.rows_read);
 			const page = results.slice(0, WITNESS_PAGE_SIZE);
 			const out: Record<string, unknown> = {
 				kid,
@@ -7027,8 +8342,12 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			if (results.length > WITNESS_PAGE_SIZE) {
 				const last = page[page.length - 1];
 				out.next_after = `${last.count}:${last.last_entry_hash}`;
+				if (isLog) {
+					await caches.default.put(cacheKey, new Response(JSON.stringify(out), { headers: pageHeaders })).catch(() => {});
+					return wj(out, 200, pageHeaders);
+				}
 			}
-			return wj(out);
+			return isLog ? wj(out, 200, { 'Cache-Control': 'no-store' }) : wj(out);
 		} catch (err: unknown) {
 			console.error(`WITNESS_READ_FAILED err=${err instanceof Error ? err.message : 'unknown'}`);
 			return unavailable();
@@ -7042,16 +8361,16 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	// address here, which bounds key probing and the lookups it causes.
 	const authHeader = request.headers.get('Authorization');
 	if (authHeader !== null) rlLimit = WITNESS_ACCT_RATE_LIMIT_PER_MIN;
-	const limited = authHeader === null
+	const limited = hoRecord ? null : authHeader === null
 		? await rateLimited(env.WITNESS_POST_RL, 'WITNESS_POST_RL', clientKey)
 		: await rateLimited(env.WITNESS_ACCT_RL, 'WITNESS_ACCT_RL', `ip:${clientKey}`);
 	if (limited) return limited;
 	const reply = (body: unknown, status: number, headers: Record<string, string> = {}) => wj(body, status, headers);
 
 	// B-445, witness-spec/0.6: only an anonymous request that declares 0.6 can
-	// pay, or be asked to. Any other request behaves exactly as under 0.5, so a
-	// keyed caller (HO's own record job among them) is never charged, and a 0.5
-	// client is never sent a 402 in place of the 503.
+	// pay, or be asked to. So a keyed caller is never charged, and a client that
+	// does not declare 0.6 (HO's own record job among them) is never sent a 402 in
+	// place of the 429 or the 503.
 	const paidLane = authHeader === null
 		&& (request.headers.get('Witness-Spec') ?? '').trim() === '0.6'
 		&& !!env.ORACLE_PAYMENT_ADDRESS;
@@ -7075,18 +8394,32 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 	try { raw = await readWitnessBody(request); } catch { return reply({ error: 'bad_request' }, 400); }
 	if (raw === null) return reply({ error: 'bad_request' }, 400);
 	let body: unknown;
+	let text: string;
 	try {
-		body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+		text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+		body = JSON.parse(text);
 	} catch {
 		return reply({ error: 'bad_request' }, 400);
 	}
-	if (!isPlainObject(body) || !hasExactlyMembers(body, ['checkpoint', 'public_key_jwk'])) {
+	if (!isPlainObject(body)) return reply({ error: 'bad_request' }, 400);
+	const session = isPlainObject(body.checkpoint) ? body.checkpoint.session_id : undefined;
+	if (typeof session === 'string' && WITNESS_LOG_ANY_VERSION.test(session) && !isWitnessLog(session)) {
+		return reply({ error: 'unknown_log_version', message: 'A session_id that begins with "wl", digits and "-" names a witness log, and this witness signs only for "wl1-" followed by 32 bytes in base64url. An older or newer chirindo may have made this one: update it.' }, 400);
+	}
+	// A member named twice, of which JSON.parse keeps the last. Only for a witness log: what
+	// other sessions may send stays as it was.
+	if (isWitnessLog(session) && namesInJson(text) !== membersIn(body)) {
+		return reply({ error: 'bad_request', message: 'A member is named twice.' }, 400);
+	}
+	// Only a witness log's checkpoint may carry a consistency proof beside it.
+	const withProof = isWitnessLog(session) && Object.hasOwn(body, 'consistency');
+	if (!hasExactlyMembers(body, withProof ? ['checkpoint', 'consistency', 'public_key_jwk'] : ['checkpoint', 'public_key_jwk'])) {
 		return reply({ error: 'bad_request' }, 400);
 	}
 
 	// Check 1.5, the key. Only readKeyRecord: checkApiKey would decrement a
 	// credits balance and map an evidence plan to 'free'. A request that sent a
-	// header is never answered from the anonymous pool.
+	// header is never answered as an anonymous one.
 	let account: { id: string; plan: EvidencePlan } | null = null;
 	if (authHeader !== null) {
 		if (!WITNESS_KEY_HEADER.test(authHeader)) return reply({ error: 'invalid_key' }, 401);
@@ -7135,6 +8468,10 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		const { attestation, ...unsigned } = payment;
 		return attestation ? { ...receipt, payment: unsigned, payment_attestation: attestation } : { ...receipt, payment: unsigned };
 	};
+	const isLog = isWitnessLog(sessionId);
+	const latestRow = () => db.prepare(WITNESS_LATEST_SQL).bind(kid, sessionId).first<{ count: number; last_entry_hash: string; received_at: string; receipt_json: string }>();
+	const refuseLog = (error: WitnessLogRefusal, latest: { receipt_json: string } | null) =>
+		reply({ error, message: WITNESS_LOG_REFUSALS[error], latest: latest ? JSON.parse(latest.receipt_json) : null }, witnessLogRefusalStatus(error));
 	const identity = `${kid}|${sessionId}|${checked.count}|${lastEntryHash}`;
 	const checkpointId = await witnessCheckpointId(kid, sessionId, String(checked.count), lastEntryHash);
 	// Set once a payment that is already settled (on chain) is accepted, and
@@ -7148,6 +8485,23 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 		// A repeat is answered before any counting: only new rows count.
 		const existing = await storedRow();
 		if (existing) return reply(withPayment(existing.receipt, existing.payment), 200);
+
+		// A witness log must extend its latest signed state. Before any payment, counting
+		// or signing, so a refusal costs its sender nothing.
+		const [latest, handovers] = isLog ? await Promise.all([latestRow(), witnessHandovers(db)]) : [null, []];
+		const lastHandover = handovers[handovers.length - 1];
+		let signer: WitnessSigner | null = { id: env.PUBLIC_KEY_ID, privateKey: env.ED25519_PRIVATE_KEY };
+		if (isLog) {
+			const refusal = await witnessLogRefusal(checked.count, lastEntryHash, latest, checked.proof);
+			if (refusal) return refuseLog(refusal, latest);
+			signer = await witnessSigner(env, handovers);
+			if (!signer) {
+				return wj(
+					{ error: 'witness_key_unconfigured', message: 'This witness has no signing key for witness logs at the moment. Nothing was stored or counted. Send the checkpoint again later.', retry_after_seconds: WITNESS_KEY_RETRY_SECONDS },
+					503, { 'Retry-After': String(WITNESS_KEY_RETRY_SECONDS) },
+				);
+			}
+		}
 
 		// B-445 T2: a paid checkpoint never touches a pool, and no settled payment
 		// is left without a record. The facilitator path is verified, then the
@@ -7197,44 +8551,69 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 
 		// One clock read, after the body is read and the repeat is answered: a
 		// client holding its body open cannot store an old received_at, and the
-		// day the row is counted under is the day its receipt carries.
-		const t = new Date();
+		// day the row is counted under is the day its receipt carries. A log's receipt is
+		// always later than the one it extends, and never earlier than the start of the key
+		// that signs it, also where this server's clock is behind.
+		const t = new Date(Math.max(
+			Date.now(),
+			latest ? Date.parse(latest.received_at) + 1 : 0,
+			lastHandover ? Date.parse(lastHandover.effective_at) : 0,
+		));
 		const receivedAt = t.toISOString();
 		const day = receivedAt.slice(0, 10);
-		const pool = account ? account.id : 'anon';
-		const limit = account ? EVIDENCE_PLAN_QUOTA[account.plan] : WITNESS_DAILY_CAP;
-		const refuse = (): Response => {
-			if (!account) {
-				console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
-				if (paidLane) {
-					return paymentChallenge(`The anonymous pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints is used up for this UTC day. Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`);
-				}
-				// Status unchanged (spec: 503 witness_unavailable); the body adds the
-				// way out, so an agent does not have to wait for 00:00 UTC.
-				return wj({ error: 'witness_unavailable', upgrade: witnessUpgrade() }, 503);
+		const retryAfter = secondsToUtcMidnight(t);
+		const until = { retry_after_seconds: retryAfter, upgrade: witnessUpgrade() };
+		const quotaExceeded = (message: string, limit?: WitnessLimit): Response =>
+			reply({ error: 'quota_exceeded', message, ...(limit ? { limit } : {}), ...until }, 429, { 'Retry-After': String(retryAfter) });
+		const refuseFree = (limit: WitnessLimit): Response => {
+			if (limit === 'all_free') console.error(`WITNESS_DAILY_CAP_REACHED day=${day}`);
+			if (paidLane) {
+				return paymentChallenge(`${WITNESS_LIMITS[limit]} Retry with an x402 payment of ${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC, or use an Evidence plan key.`);
 			}
-			const nextMidnight = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1);
-			const retryAfter = Math.min(86_400, Math.max(1, Math.ceil((nextMidnight - t.getTime()) / 1000)));
-			return reply(
-				{ error: 'quota_exceeded', message: `This key's quota of ${formatCallsGrouped(limit)} new checkpoints per UTC day is used. It resets at 00:00 UTC.`, retry_after_seconds: retryAfter, upgrade: witnessUpgrade() },
-				429,
-				{ 'Retry-After': String(retryAfter) },
-			);
+			// Status and error unchanged since 0.5 for this limit (spec: 503 witness_unavailable).
+			if (limit === 'all_free') return wj({ ...witnessUnavailable('daily_limit'), limit, ...until }, 503, { 'Retry-After': String(retryAfter) });
+			return quotaExceeded(`${WITNESS_LIMITS[limit]} It resets at 00:00 UTC. ${WITNESS_NEXT_RECEIPT_TEXT}`, limit);
 		};
+		let counted: string[] = [];
 		if (payment === null) {
 			if (_witnessOverLimitDay !== day) {
-				_witnessOverLimit = new Set<string>();
+				_witnessOverLimit = new Map();
 				_witnessOverLimitDay = day;
 			}
-			if (_witnessOverLimit.has(`${day}|${pool}`)) return refuse();
-			const used = await db.prepare(WITNESS_USAGE_UPSERT_SQL).bind(day, pool).first<{ n: number }>();
-			if ((used?.n ?? 0) > limit) {
-				_witnessOverLimit.add(`${day}|${pool}`);
-				return refuse();
+			if (account || hoRecord) {
+				const pool = account ? account.id : 'ho-record';
+				const cap = account ? EVIDENCE_PLAN_QUOTA[account.plan] : WITNESS_HO_RECORD_DAILY;
+				const got = _witnessOverLimit.has(pool) ? [] : (await db.prepare(WITNESS_COUNT_ONE_SQL).bind(day, pool, cap).all<{ pool: string }>()).results;
+				if (got.length === 0) {
+					_witnessOverLimit.set(pool, null);
+					return quotaExceeded(`This key's quota of ${formatCallsGrouped(cap)} new checkpoints per UTC day is used. It resets at 00:00 UTC. ${WITNESS_NEXT_RECEIPT_TEXT}`);
+				}
+				counted = got.map((r) => r.pool);
+			} else {
+				const hashes = await witnessAddressHashes(env, day, clientKey);
+				const met = (...pools: string[]) => pools.map((p) => _witnessOverLimit.get(p)).find((l) => l);
+				// The limits that hold whatever the key's age, if this isolate has met them.
+				const known = met(`key:${kid}`, ...hashes.map((h) => `addr:${h}`), 'anon');
+				if (known) return refuseFree(known);
+				// Those for new keys are looked at here only for a key that no row is stored
+				// for, so that a flood of fresh keys costs a row or two each, not a count.
+				const full = met(...hashes.map((h) => `new:${h}`), 'new-keys', 'recent-keys');
+				if (full && !await db.prepare(`SELECT 1 AS one FROM witness_checkpoints WHERE kid = ? LIMIT 1`).bind(kid).first()) return refuseFree(full);
+				const got = await db.prepare(WITNESS_COUNT_FREE_SQL).bind(day, kid, ...hashes).all<{ pool: string }>();
+				await noteWitnessRowsRead(db, got.meta, t);
+				counted = got.results.map((r) => r.pool);
+				if (counted.length === 0) {
+					const over = await witnessFullLimit(db, day, kid, hashes);
+					if (over === null) return tryAgain();
+					_witnessOverLimit.set(over.pool, over.limit);
+					// A key stays as new as it is until midnight.
+					if (over.limit === 'new_keys' || over.limit === 'recent_keys') _witnessOverLimit.set(`key:${kid}`, over.limit);
+					return refuseFree(over.limit);
+				}
 			}
 		}
 
-		const sibling = await db.prepare(
+		const sibling = isLog ? null : await db.prepare(
 			`SELECT 1 AS one FROM witness_checkpoints WHERE kid = ? AND session_id = ? AND count = ? AND last_entry_hash != ? LIMIT 1`,
 		).bind(kid, sessionId, checked.count, lastEntryHash).first<{ one: number }>();
 
@@ -7250,32 +8629,45 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			checkpoint_ts:     cp.ts as string,
 			checkpoint_sha256: `sha256:${await sha256Hex(checkpointJcs)}`,
 			fork:              sibling ? 'true' : 'false',
-			public_key_id:     env.PUBLIC_KEY_ID,
+			public_key_id:     signer.id,
+			...(isLog ? {
+				extends_count:          String(latest?.count ?? 0),
+				extends_receipt_sha256: latest ? await sha256Tagged(witnessJcs(JSON.parse(latest.receipt_json))) : '',
+			} : {}),
 		};
-		receipt.signature = await signPayload(receipt, env.ED25519_PRIVATE_KEY);
+		receipt.signature = await signPayload(receipt, signer.privateKey);
 		const receiptJson = JSON.stringify(receipt);
 		// An on-chain payment's outcome is known now: its attestation is stored
 		// with the row.
 		if (payment && payment.settlement === 'settled') payment = await withAttestation(env, receipt, payment);
 
-		const ins = await db.prepare(
-			`INSERT OR IGNORE INTO witness_checkpoints
-			 (kid, session_id, count, last_entry_hash, checkpoint_jcs, checkpoint_sha256, public_key_x, received_at, fork, receipt_json, created_at, account_id, payment_json)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		).bind(
+		const ins = await db.prepare(isLog ? WITNESS_LOG_INSERT_SQL : WITNESS_INSERT_SQL).bind(
 			kid, sessionId, checked.count, lastEntryHash, checkpointJcs, receipt.checkpoint_sha256,
 			checked.x, receipt.received_at, receipt.fork, receiptJson, new Date().toISOString(), account ? account.id : null,
 			payment ? JSON.stringify(payment) : null,
+			...(isLog ? [latest?.receipt_json ?? null, handovers.length] : []),
 		).run();
 		if ((ins.meta?.changes ?? 0) !== 1) {
-			// Lost a race with an identical submission: answer with the row that
-			// won. A deferred payment is never settled for a row this request did
-			// not store; an on-chain one is recorded as unstored, since the row
-			// that exists is the winner's, not this payment's.
+			// Lost a race with an identical submission (for a witness log, perhaps with
+			// another checkpoint of it): answer with the row that won. A deferred
+			// payment is never settled for a row this request did not store; an
+			// on-chain one is recorded as unstored, since the row that exists is the
+			// winner's, not this payment's.
 			const winner = await storedRow();
 			if (unstoredPayment) await recordUnstoredPayment(env, identity, unstoredPayment, 'lost_race');
 			unstoredPayment = null;
+			// Nothing was stored for this request, so it uses up no allowance.
+			if (counted.length > 0) await db.prepare(WITNESS_COUNT_RETURN_SQL).bind(day, JSON.stringify(counted)).run();
 			if (winner) return reply(withPayment(winner.receipt, winner.payment), 200);
+			if (isLog) {
+				// Another checkpoint of this log was stored in between, and the proof was
+				// for the one before it.
+				const held = await latestRow();
+				const refusal = await witnessLogRefusal(checked.count, lastEntryHash, held, checked.proof);
+				if (refusal) return refuseLog(refusal, held);
+				// Or the witness's key changed in between: the next try is signed by the new one.
+				return tryAgain();
+			}
 			return unavailable();
 		}
 		unstoredPayment = null;
@@ -7308,7 +8700,7 @@ async function handleWitness(request: Request, env: Env, url: URL, now: Date, js
 			} catch (err: unknown) {
 				// The row still says pending; a settled transaction is also in the
 				// x402 ledger (recordX402Settlement). This line names both.
-				console.error(`WITNESS_PAYMENT_UPDATE_FAILED identity=${identity} tx=${String(payment.transaction)} settlement=${String(payment.settlement)} err=${err instanceof Error ? err.message : 'unknown'}`);
+				console.error(`WITNESS_PAYMENT_UPDATE_FAILED identity=${JSON.stringify(identity)} tx=${String(payment.transaction)} settlement=${String(payment.settlement)} err=${err instanceof Error ? err.message : 'unknown'}`);
 			}
 		} else if (payment && payment.settlement === 'settled') {
 			settlementHeaders = x402SettlementHeaders(paidVersion, { success: true, transaction: String(payment.transaction ?? ''), network: payment.network });
@@ -7390,6 +8782,7 @@ const HO_RECORD_LIMITS = [
 	`witness_distinct_keys_excluding_ho leaves out only the record's own witness key, so keys Headless Oracle runs for its own examples count in it: the record of 2026-10-09 counts two such keys. witness_distinct_keys_outside_ho, which records carry from the first record built after ho_operated_witness_keys was added to https://headlessoracle.com/record, leaves out the record's own witness key, every key in that list, and every checkpoint whose session_id begins with "${HO_OWN_SESSION_PREFIX}", whoever sent it.`,
 	'A timestamp proof is pending until the calendars commit it to Bitcoin; a proof becomes a Bitcoin attestation once the calendars confirm it, usually within hours. A pending proof rests on the calendars\' word.',
 	`MCP counts begin on ${HO_RECORD_MCP_FIRST_DAY}. A client is counted by the name it sends on initialize, hashed; clients that never send initialize are not counted, and two clients sending one name count once.`,
+	'A key is not a customer or an operator: anyone can make any number of keys, and the witness does not check who holds one.',
 	'Revenue, purchases and anything about named customers are not in the record.',
 ];
 
@@ -7680,8 +9073,8 @@ async function hoWitnessKey(env: Env): Promise<{ sk: Uint8Array; x: string; kid:
 	return { sk, x, kid: await ed25519JwkThumbprint(x) };
 }
 
-// Hands a checkpoint to handleWitness as an in-process Request: the same
-// checks, the same anonymous daily cap, the same insert as an outside POST.
+// Hands a checkpoint to handleWitness as an in-process Request: the same checks and the
+// same insert as an outside POST, counted by itself (WITNESS_HO_RECORD_DAILY).
 export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, publicKeyJwk: unknown, now: Date): Promise<{ status: number; body: Record<string, unknown> }> {
 	const request = new Request(HO_RECORD_WITNESS_SUBMIT, {
 		method:  'POST',
@@ -7689,7 +9082,7 @@ export async function submitHoRecordCheckpoint(env: Env, checkpoint: unknown, pu
 		body:    JSON.stringify({ checkpoint, public_key_jwk: publicKeyJwk }),
 	});
 	const plain: WitnessJson = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json', ...h } });
-	const res = await handleWitness(request, env, new URL(request.url), now, plain);
+	const res = await handleWitness(request, env, new URL(request.url), now, plain, true);
 	if (!res) throw new Error('witness route did not answer');
 	return { status: res.status, body: await res.json() as Record<string, unknown> };
 }
@@ -9215,6 +10608,12 @@ const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://headlessoracle.com/prove-agent-log</loc>
+    <lastmod>2026-12-22</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://headlessoracle.com/about</loc>
     <lastmod>2026-10-05</lastmod>
     <changefreq>monthly</changefreq>
@@ -9449,10 +10848,10 @@ function wholeUsd(minorUnits: number): string {
 }
 
 // H3b (2026-10-04): the H3a wording overclaimed. A cut-off tail after the last
-// witnessed checkpoint is NOT detected (spec does_not_detect[0]), and the
+// witnessed checkpoint is NOT detected (spec does_not_detect[1]), and the
 // offline check against a sidecar trusts the operator. The Lead's exact text.
 const CHIRINDO_SUMMARY =
-	'Chirindo signs each agent action into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
+	'Chirindo signs each agent action that passes through it into a hash-chained log. Chirindo Witness signs a receipt saying when it saw each checkpoint of that log. ' +
 	'If the log is later cut short, or rewritten by the key holder, anywhere up to the last witnessed checkpoint, comparing it with the witness receipts shows it; records after the last witnessed checkpoint are not covered. ' +
 	'The check that does not depend on the operator queries the witness directly.';
 
@@ -9469,7 +10868,7 @@ const CHIRINDO_LIMITS = `${WITNESS_SPEC_DOC.purpose} ${WITNESS_SPEC_DOC.honest_l
 // ai-plugin.json, /skill.md).
 const CHIRINDO_LEAD = `Chirindo by Headless Oracle: evidence for AI agents. ${CHIRINDO_SUMMARY} ${CHIRINDO_LIMITS}`;
 
-const CHIRINDO_PLANS_MD = `- Free: anonymous checkpoints from a shared pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, shared by every anonymous caller. Once it is used up, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
+const CHIRINDO_PLANS_MD = `- Free, with no account: each log key (kid) can store up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Two more daily limits: ${WITNESS_ADDRESS_LIMITS_TEXT}. Over any of these, a new checkpoint gets 429 quota_exceeded until the next UTC day. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day covers all anonymous callers together, ${WITNESS_SHARES_TEXT}; over a share, 429; once the whole is used up, a new anonymous checkpoint gets 503 witness_unavailable until the next UTC day.
 - Evidence Starter: ${wholeUsd(REFEREE_PRICES.custody_90d.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} new checkpoints per UTC day. Plan id custody_90d.
 - Evidence: ${wholeUsd(REFEREE_PRICES.custody_1y.minor_units)}/month, your own Witness key, up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day. Plan id custody_1y.
 - Evidence pilot for a team in its audit window: $${EVIDENCE_PILOT_USD.toLocaleString('en-US')} fixed, scope agreed by conversation. Write to ${CONTACT_EMAIL}.
@@ -9485,7 +10884,7 @@ const CHIRINDO_TOOLS_MD = `- [Chirindo gate (npm @headlessoracle/chirindo)](http
 const CHIRINDO_SECTIONS_MD = `## Chirindo Witness
 
 - [Witness spec (machine-readable)](${WITNESS_SPEC_URL}): wire contract, the checks in order, error codes, and honest limits.
-- [Submit a checkpoint (POST only)](${WITNESS_SUBMIT_URL}): body {"checkpoint":{"v","type","session_id","count","last_entry_hash","ts","kid","sig"},"public_key_jwk":{...}}, an Ed25519-signed checkpoint with its public key as a JWK; exact rules in the spec. No account is needed for the free pool.
+- [Submit a checkpoint (POST only)](${WITNESS_SUBMIT_URL}): body {"checkpoint":{"v","type","session_id","count","last_entry_hash","ts","kid","sig"},"public_key_jwk":{...}}, an Ed25519-signed checkpoint with its public key as a JWK; exact rules in the spec. No account is needed for the free allowance.
 - Query the receipts, no setup: GET ${WITNESS_SUBMIT_URL}?kid=<thumbprint>&session_id=<id>. This is the check that does not depend on the operator.
 - Host: ${WITNESS_SPEC_DOC.base_url_note}
 
@@ -10244,7 +11643,7 @@ metadata:
 
 > ${CHIRINDO_LEAD}
 
-Chirindo Witness is a REST API: POST ${WITNESS_SUBMIT_URL}, contract and every limit at ${WITNESS_SPEC_URL}, free pool and Evidence plans at https://headlessoracle.com/v5/pricing. It is a separate x402 resource from the receipts below, and only for a client that opts in: an anonymous POST that sends \`Witness-Spec: 0.6\` may pay $${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC per checkpoint, and is sent a 402 challenge instead of a 503 once the free pool is used up. A POST without that header, or with an Evidence plan key, is never asked to pay.
+Chirindo Witness is a REST API: POST ${WITNESS_SUBMIT_URL}, contract and every limit at ${WITNESS_SPEC_URL}, free allowance and Evidence plans at https://headlessoracle.com/v5/pricing. It is a separate x402 resource from the receipts below, and only for a client that opts in: an anonymous POST that sends \`Witness-Spec: 0.6\` may pay $${x402AtomicToUsdc(X402_RESOURCE_SPECS.checkpoint.amountAtomic)} USDC per checkpoint, and is sent a 402 challenge instead of a 429 or 503 once its log key's free allowance is used up or the safety limit over all anonymous callers is reached. A POST without that header, or with an Evidence plan key, is never asked to pay.
 
 ## Market-state receipts (the x402 resource)
 
@@ -11340,7 +12739,7 @@ const AGENT_JSON = {
 		{
 			id:          'witness_submit_checkpoint',
 			name:        'Submit a checkpoint to Chirindo Witness',
-			description: `Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ${WITNESS_SPEC_DOC.purpose} Free from a shared anonymous pool of ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, or against an Evidence plan key's own quota (Authorization: Bearer <key>).`,
+			description: `Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ${WITNESS_SPEC_DOC.purpose} Free with no account for up to ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key per UTC day, within a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together, or against an Evidence plan key's own quota (Authorization: Bearer <key>).`,
 			endpoint:    WITNESS_SUBMIT_URL,
 			method:      'POST',
 			auth:        false,
@@ -12013,7 +13412,7 @@ const MCP_TOOLS = [
 			'Model-agnostic: works identically regardless of which AI model consumes it. ' +
 			'WHEN TO USE: when you need to understand how to authenticate or pay before making a request that requires a key or payment. ' +
 			`Returns upgrade ladder: sandbox (200 calls free), x402 per-request ($${X402_PRICE_USDC} USDC), x402 sandbox (10 credits for $${X402_PRICE_USDC}), credit packs ($5 = 1000 calls), builder subscription (${BUILDER_MONTHLY_SHORT} = ${BUILDER_CALLS_COMPACT}/day). ` +
-			`Also returns chirindo_witness: the free anonymous Witness pool (${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day, shared) and the Evidence plans custody_90d and custody_1y with their prices, daily checkpoint limits and the exact checkout call. ` +
+			`Also returns chirindo_witness: the free Witness allowance (${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key per UTC day, within a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together) and the Evidence plans custody_90d and custody_1y with their prices, daily checkpoint limits and the exact checkout call. ` +
 			'RETURNS: { sandbox, x402_per_request, x402_sandbox, credits, builder, agent_native_path, chirindo_witness }. ' +
 			'No authentication required. Always returns 200.',
 		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -12147,7 +13546,7 @@ const OPENAPI_SPEC = {
 			},
 			WitnessReceipt: {
 				type: 'object',
-				description: 'Signed by Headless Oracle. Every value is a string. Signing rule: all fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. Verify against the /v5/keys entry whose key_id equals public_key_id.',
+				description: 'Signed by Headless Oracle. Every value is a string. Signing rule: all fields except signature, keys sorted, JSON.stringify with no whitespace, UTF-8, Ed25519, hex. Verify against the /v1/witness/keys entry whose key_id equals public_key_id.',
 				required: ['type', 'witness', 'received_at', 'kid', 'session_id', 'count', 'last_entry_hash', 'checkpoint_ts', 'checkpoint_sha256', 'fork', 'public_key_id', 'signature'],
 				properties: {
 					type:              { type: 'string', enum: ['witness.checkpoint/1'] },
@@ -12157,10 +13556,12 @@ const OPENAPI_SPEC = {
 					session_id:        { type: 'string' },
 					count:             { type: 'string', description: 'Decimal string.' },
 					last_entry_hash:   { type: 'string' },
-					checkpoint_ts:     { type: 'string' },
+					checkpoint_ts:     { type: 'string', description: 'The sender\'s own time; the witness checks its form only.' },
 					checkpoint_sha256: { type: 'string', description: 'sha256:<hex> over the JCS bytes of the full signed checkpoint, sig included.' },
 					fork:              { type: 'string', enum: ['true', 'false'], description: 'Best effort at issue time; detect forks by comparing receipts.' },
 					public_key_id:     { type: 'string' },
+					extends_count:     { type: 'string', pattern: '^(0|[1-9][0-9]*)$', description: 'Only in a witness log\'s receipts (session_id begins with "wl1-"), and signed: the count of the log\'s latest receipt when this checkpoint was shown to extend it; "0" for the first.' },
+					extends_receipt_sha256: { type: 'string', pattern: '^(sha256:[0-9a-f]{64})?$', description: 'Present and signed whenever extends_count is: the SHA-256 of the JCS bytes of the receipt it extends, signature included; "" for the log\'s first.' },
 					signature:         { type: 'string', description: 'Lowercase hex, 128 chars.' },
 				},
 			},
@@ -12298,10 +13699,11 @@ const OPENAPI_SPEC = {
 				tags:        ['Audit'],
 				summary:     'Submit a signed chain checkpoint to the witness',
 				description: 'Records an Ed25519-signed chain checkpoint and returns a receipt signed by Headless Oracle stating when it was received. ' +
-					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key or that the records are true. ' +
-					'Checks run in order and fail closed with 400 on the first failure: bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_jwk, kid_mismatch, bad_signature. ' +
+					'The receipt attests only that at received_at the witness was shown a checkpoint validly signed by the key with that thumbprint; it does not attest who controls the key, that the records are true, or that every action was recorded. ' +
+					'Checks run in order and fail closed with 400 on the first failure: bad_request, unknown_log_version, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch, bad_signature. ' +
+					'A witness log\'s checkpoint (session_id begins with "wl1-") gets a receipt only if it extends the latest one signed for that log: every one after the first carries consistency, an RFC 6962 consistency proof from the latest count. Otherwise 409, or 422 for a proof that is wrong, with the latest receipt. ' +
 					'checkpoint.sig is base64url without padding (86 chars), never hex. A checkpoint\'s identity is (kid, session_id, count, last_entry_hash): a new identity returns 201, a stored one returns 200 with the stored receipt. ' +
-					`About 60 requests per minute per client address, counted per Cloudflare location; ${formatCallsGrouped(WITNESS_DAILY_CAP)} new anonymous rows per UTC day, best effort. ` +
+					`About 60 requests per minute per client address, counted per Cloudflare location. With no Authorization header, ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per log key (kid) per UTC day, and ${WITNESS_ADDRESS_LIMITS_TEXT}, then 429 quota_exceeded; a safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} over all anonymous callers together (${WITNESS_SHARES_TEXT}), then 503. ` +
 					`Optional Authorization: Bearer <Evidence plan key> counts against the key's own quota instead (up to ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence_starter)} or ${formatCallsGrouped(EVIDENCE_PLAN_QUOTA.evidence)} new checkpoints per UTC day) and is limited at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address and per account. Full contract and honest limits: GET /v1/witness/spec.`,
 				security: [{}, { WitnessKey: [] }],
 				requestBody: {
@@ -12318,8 +13720,8 @@ const OPENAPI_SPEC = {
 								properties: {
 									v:               { type: 'string', enum: ['evidence.action/1'] },
 									type:            { type: 'string', enum: ['checkpoint'] },
-									session_id:      { type: 'string', minLength: 1, maxLength: 128 },
-									count:           { type: 'integer', minimum: 1 },
+									session_id:      { type: 'string', minLength: 1, maxLength: 128, description: `One that begins with "wl", digits and "-" must match ${WITNESS_LOG_ID.source}.` },
+									count:           { type: 'integer', minimum: 1, description: 'At most 2^39 for a witness log.' },
 									last_entry_hash: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' },
 									ts:              { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$' },
 									kid:             { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$', description: 'RFC 7638 thumbprint of public_key_jwk.' },
@@ -12336,18 +13738,41 @@ const OPENAPI_SPEC = {
 									x:   { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' },
 								},
 							},
+							consistency: {
+								type: 'object',
+								description: 'Only for a witness log (session_id begins with "wl1-"), required from its second checkpoint on: the RFC 6962 consistency proof that this checkpoint extends the latest one the witness signed for the log. Not signed.',
+								required: ['from_count', 'path'],
+								additionalProperties: false,
+								properties: {
+									from_count: { type: 'integer', minimum: 1, description: 'The count of the latest checkpoint the witness signed for this log.' },
+									path:       { type: 'array', minItems: 1, maxItems: WITNESS_CONSISTENCY_MAX_PATH, items: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' } },
+								},
+							},
 						},
 					} } },
 				},
 				responses: {
 					'201': { description: 'Checkpoint stored; the new witness receipt', content: { 'application/json': { schema: { '$ref': '#/components/schemas/WitnessReceipt' } } } },
 					'200': { description: 'Identity already stored; the stored witness receipt', content: { 'application/json': { schema: { '$ref': '#/components/schemas/WitnessReceipt' } } } },
-					'400': { description: 'A check failed; error is bad_request, bad_checkpoint_shape, bad_checkpoint_field, bad_jwk, kid_mismatch or bad_signature', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'400': { description: 'A check failed; error is bad_request, unknown_log_version, bad_checkpoint_shape, bad_checkpoint_field, bad_consistency, bad_jwk, kid_mismatch or bad_signature', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'401': { description: 'invalid_key: the Authorization header is malformed or names no key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'402': { description: 'payment_required: the key is not active', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'403': { description: 'witness_plan_required: the key is not an Evidence plan key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'429': { description: 'RATE_LIMITED, or quota_exceeded for an account over its daily quota; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'503': { description: 'witness_unavailable: the store or key store is unavailable, or the anonymous daily cap is reached; no receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'409': witnessLogRefusalResponse('Only for a witness log: this checkpoint is behind the latest one signed for it or beside it, or no proof from that one was sent. Nothing is stored or counted.', 409),
+					'422': witnessLogRefusalResponse('Only for a witness log: the proof does not show that this checkpoint extends the latest one signed for it. Nothing is stored or counted.', 422),
+					'429': { description: 'RATE_LIMITED, or quota_exceeded: a free daily limit, named by limit, or an account\'s daily quota is used; see Retry-After. Nothing is stored or counted.', content: { 'application/json': { schema: {
+						type: 'object',
+						required: ['error', 'message', 'retry_after_seconds'],
+						properties: {
+							error:               { type: 'string', enum: ['RATE_LIMITED', 'quota_exceeded'] },
+							message:             { type: 'string' },
+							limit:               { type: 'string', enum: Object.keys(WITNESS_LIMITS), description: 'With quota_exceeded and no Authorization header: the limit that was met.' },
+							retry_after_seconds: { type: 'integer', minimum: 1 },
+							upgrade:             { type: 'object' },
+							docs:                { type: 'string' },
+						},
+					} } } },
+					'503': { description: 'witness_unavailable, with reason: daily_limit (the safety limit over all anonymous callers is reached until 00:00 UTC; retry_after_seconds says how long), store_unavailable (the store or key store cannot answer) or try_again (send it again now). witness_key_unconfigured: only for a witness log, no key to sign its receipt with. No receipt is returned', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},
 			get: {
@@ -12355,11 +13780,12 @@ const OPENAPI_SPEC = {
 				tags:        ['Audit'],
 				summary:     'List witness receipts for a (kid, session_id)',
 				description: 'Returns at most 500 receipts ordered by count, then last_entry_hash, strictly after the pair in after. ' +
-					'next_after is present only when more exist; clients MUST follow it. An unknown pair returns 200 with an empty list. Public, no auth.',
+					'next_after is present only when more exist; clients MUST follow it. With latest=1 only the newest receipt. An unknown pair returns 200 with an empty list. Public, no auth.',
 				parameters: [
 					{ name: 'kid',        in: 'query', required: true,  schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } },
 					{ name: 'session_id', in: 'query', required: true,  schema: { type: 'string', minLength: 1, maxLength: 128 } },
 					{ name: 'after',      in: 'query', required: false, schema: { type: 'string', pattern: '^\\d+:sha256:[0-9a-f]{64}$' }, description: '<count>:<last_entry_hash> of the last receipt already read.' },
+					{ name: 'latest',     in: 'query', required: false, schema: { type: 'string', enum: ['1'] }, description: 'Only the newest receipt (highest count), or an empty list; never next_after. Not together with after.' },
 				],
 				responses: {
 					'200': { description: 'Receipts page', content: { 'application/json': { schema: {
@@ -12372,8 +13798,8 @@ const OPENAPI_SPEC = {
 							next_after: { type: 'string', description: 'Present only when more receipts exist.' },
 						},
 					} } } },
-					'400': { description: 'bad_request: a missing or malformed parameter', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
-					'429': { description: 'RATE_LIMITED; see Retry-After', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'400': { description: 'bad_request: a missing or malformed parameter, or latest together with after', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
+					'429': { description: `RATE_LIMITED, or quota_exceeded with limit ${WITNESS_READ_LIMIT}: this address has read ${formatCallsGrouped(WITNESS_ADDRESS_ROWS_READ)} rows this UTC day; see Retry-After`, content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'503': { description: 'witness_unavailable', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 				},
 			},
@@ -12386,6 +13812,24 @@ const OPENAPI_SPEC = {
 				description: 'The submission checks and their order, the query and pagination rules, the witness receipt fields and signing rule, and the honest limits of what a witness receipt does and does not detect.',
 				responses: {
 					'200': { description: 'Witness specification', content: { 'application/json': { schema: { type: 'object' } } } },
+				},
+			},
+		},
+		'/v1/witness/keys': {
+			get: {
+				servers:     [{ url: WITNESS_SPEC_DOC.base_url, description: `Witness host; ${WITNESS_SPEC_DOC.base_url_note}` }],
+				tags:        ['Audit'],
+				summary:     'The witness\'s signing keys and their handovers',
+				description: 'The key that signs the receipts of witness logs and the batch statements, those it replaced, the key that signs everything else, and the signed handover for each change. Empty handovers: the key has never changed. The rules a verifier applies are under keys at GET /v1/witness/spec.',
+				responses: {
+					'200': { description: 'Keys and handovers', content: { 'application/json': { schema: {
+						type: 'object',
+						required: ['keys', 'handovers'],
+						properties: {
+							keys:      { type: 'array', items: { type: 'object', required: ['key_id', 'algorithm', 'format', 'public_key', 'valid_from', 'valid_until', 'signs'] } },
+							handovers: { type: 'array', items: { type: 'object', required: [...WITNESS_HANDOVER_FIELDS, 'signature'] } },
+						},
+					} } } },
 				},
 			},
 		},
@@ -12633,12 +14077,14 @@ const OPENAPI_SPEC = {
 			get: {
 				tags:        ['Key Management'],
 				summary:     'Account info for the calling API key',
-				description: 'Returns plan, status, and key_prefix for the authenticated key. Use to verify subscription status.',
+				description: 'Returns plan, status, and key_prefix for the authenticated key. Use to verify subscription status. For an Evidence plan also witness: how many new receipts the plan allows in a UTC day, how many are used, and the seconds until the count starts again.',
 				security:    [{ ApiKeyAuth: [] }],
 				responses: {
 					'200': {
 						description: 'Account info',
-						content: { 'application/json': { schema: { type: 'object', required: ['plan', 'status', 'key_prefix'], properties: { plan: { type: 'string', example: 'pro' }, status: { type: 'string', enum: ['active', 'suspended', 'cancelled'] }, key_prefix: { type: 'string', nullable: true, example: 'ok_live_a1b2c3' } } } } },
+						content: { 'application/json': { schema: { type: 'object', required: ['plan', 'status', 'key_prefix'], properties: { plan: { type: 'string', example: 'pro' }, status: { type: 'string', enum: ['active', 'suspended', 'cancelled'] }, key_prefix: { type: 'string', nullable: true, example: 'ok_live_a1b2c3' },
+							witness: { type: 'object', description: 'Only for an Evidence plan.', required: ['receipts_per_day', 'receipts_used_today', 'resets_in_seconds'], properties: { receipts_per_day: { type: 'integer', example: EVIDENCE_PLAN_QUOTA.evidence_starter }, receipts_used_today: { type: 'integer', nullable: true, description: 'null when the store cannot say.' }, resets_in_seconds: { type: 'integer' } } },
+						} } } },
 					},
 					'401': { description: 'Missing API key', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
 					'402': { description: 'Payment required — subscription suspended or cancelled', content: { 'application/json': { schema: { '$ref': '#/components/schemas/Error' } } } },
@@ -14083,7 +15529,7 @@ const SIGNED_FIELD_SETS = {
 function unsupportedSchemaVersionBody(value: string): Record<string, unknown> {
 	return {
 		error:     'UNSUPPORTED_SCHEMA_VERSION',
-		message:   `schema_version ${value} is not served. Omit it for v5.0 (the default), or ask for v5.1.`,
+		message:   `schema_version ${safeIdent(value)} is not served. Omit it for v5.0 (the default), or ask for v5.1.`,
 		supported: [...SCHEMA_VERSIONS],
 	};
 }
@@ -14743,7 +16189,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 			capabilities:    { tools: {}, resources: {}, prompts: {} },
 			instructions:
 				`Headless Oracle sells Chirindo, evidence for AI agents. ${CHIRINDO_SUMMARY} ${WITNESS_SPEC_DOC.honest_limits.sidecar} ` +
-				`Chirindo Witness is a REST API, not one of these MCP tools: POST ${WITNESS_SUBMIT_URL}; contract and every limit at ${WITNESS_SPEC_URL}; free pool and Evidence plans at https://headlessoracle.com/v5/pricing. ` +
+				`Chirindo Witness is a REST API, not one of these MCP tools: POST ${WITNESS_SUBMIT_URL}; contract and every limit at ${WITNESS_SPEC_URL}; free allowance and Evidence plans at https://headlessoracle.com/v5/pricing. ` +
 				'The MCP tools below are Headless Oracle\'s market-state attestations. ' +
 				'Headless Oracle provides cryptographically signed market-state attestations (SMA receipts) for 28 global exchanges — equities, derivatives, and 24/7 crypto. ' +
 				'These tools are a PRE-EXECUTION gate, not optional data. Call them before any financial transaction, trade execution, or capital commitment. ' +
@@ -14987,7 +16433,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 						isError: true,
 						content: [{ type: 'text', text: JSON.stringify({
 							error:     'UNKNOWN_MIC',
-							message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+							message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 							supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 						}) }],
 					});
@@ -15023,7 +16469,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 						isError: true,
 						content: [{ type: 'text', text: JSON.stringify({
 							error:     'UNKNOWN_MIC',
-							message:   `Unsupported exchange: ${mic}.`,
+							message:   `Unsupported exchange: ${safeIdent(mic)}.`,
 							supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 						}) }],
 					});
@@ -15076,7 +16522,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 				});
 			}
 
-			return rpcError(-32601, `Method not found: tools/call/${name}`);
+			return rpcError(-32601, `Method not found: tools/call/${quoteForeign(String(name))}`);
 		}
 
 		case 'resources/list':
@@ -15102,7 +16548,7 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 					}],
 				});
 			}
-			return rpcError(-32602, `Unknown resource uri: ${uri}`);
+			return rpcError(-32602, `Unknown resource uri: ${quoteForeign(String(uri))}`);
 		}
 
 		case 'prompts/list':
@@ -15166,11 +16612,11 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 					],
 				});
 			}
-			return rpcError(-32602, `Unknown prompt name: ${pn}`);
+			return rpcError(-32602, `Unknown prompt name: ${quoteForeign(String(pn))}`);
 		}
 
 		default:
-			return rpcError(-32601, `Method not found: ${method}`);
+			return rpcError(-32601, `Method not found: ${quoteForeign(String(method))}`);
 	}
 }
 
@@ -15964,7 +17410,7 @@ export default {
 					return json(buildX402ScanPayload(env.ORACLE_PAYMENT_ADDRESS, 'https://headlessoracle.com/v5/status/x402', 'status'), 402, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...buildX402IndexHeaders(env.ORACLE_PAYMENT_ADDRESS, 'status', 'https://headlessoracle.com/v5/status/x402', { bazaar: buildBazaarExtension('status') }) });
 				}
 				if (!MARKET_CONFIGS[mic]) {
-					return json({ error: 'UNSUPPORTED_MIC', message: `Unsupported MIC: ${mic}. See /v5/exchanges for the supported list.` }, 400);
+					return json({ error: 'UNSUPPORTED_MIC', message: `Unsupported MIC: ${safeIdent(mic)}. See /v5/exchanges for the supported list.` }, 400);
 				}
 				const x402Resource = `https://headlessoracle.com/v5/status/x402?mic=${encodeURIComponent(mic)}`;
 				const paymentHeader = getPaymentHeader(request);
@@ -16351,7 +17797,7 @@ export default {
 				if (!mic || !MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   mic ? `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.` : 'mic parameter is required.',
+						message:   mic ? `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.` : 'mic parameter is required.',
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -16484,7 +17930,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -16523,7 +17969,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -16560,7 +18006,7 @@ export default {
 				if (!MARKET_CONFIGS[mic]) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange: ${mic}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange: ${safeIdent(mic)}. See /v5/exchanges for supported markets.`,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
 				}
@@ -16735,7 +18181,7 @@ export default {
 				if (unknownMics.length > 0) {
 					return json({
 						error:     'UNKNOWN_MIC',
-						message:   `Unsupported exchange(s): ${unknownMics.join(', ')}. See /v5/exchanges for supported markets.`,
+						message:   `Unsupported exchange(s): ${unknownMics.map((m) => safeIdent(m)).join(', ')}. See /v5/exchanges for supported markets.`,
 						unknown:   unknownMics,
 						supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 					}, 400);
@@ -18720,7 +20166,7 @@ export default {
 			}
 
 			// ── GET /v5/account — account info for the calling key ────────
-			// Requires X-Oracle-Key. Returns { plan, status, key_prefix }.
+			// Requires X-Oracle-Key. Returns { plan, status, key_prefix }, and witness for an Evidence plan.
 			if (url.pathname === '/v5/account') {
 				const apiKey = request.headers.get('X-Oracle-Key');
 				if (!apiKey) {
@@ -18747,7 +20193,7 @@ export default {
 					const cached = await env.ORACLE_API_KEYS.get(keyHash);
 					if (cached) {
 						const data = JSON.parse(cached) as { plan: string; status: string };
-						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: apiKey.substring(0, 14) }));
+						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: apiKey.substring(0, 14), ...await witnessAccountQuota(env, data.plan, keyHash, now) }));
 					}
 				}
 
@@ -18760,7 +20206,7 @@ export default {
 						.eq('key_hash', keyHash)
 						.single();
 					if (data) {
-						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: data.key_prefix }));
+						return await withMigrationNotice(json({ plan: data.plan, status: data.status, key_prefix: data.key_prefix, ...await witnessAccountQuota(env, data.plan, keyHash, now) }));
 					}
 				}
 
@@ -19347,7 +20793,7 @@ export default {
 						radar_date:                     watchdog ? watchdog.radar_date : null,
 						radar_yesterday_summary:        watchdog ? watchdog.radar_yesterday_summary : null,
 						computed_at:                    watchdog ? watchdog.computed_at : null,
-						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run failed with every job never started (no runner assigned, no step run, done within 60 seconds), the way GitHub stops jobs for billing, is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
+						rule:                           `Computed hourly (minute 7, UTC). m1: the newest checkpoint our witness received for kid ${WATCHDOG_WITNESS_WATCHES[0].kid}; over ${WATCHDOG_WITNESS_WATCHES[0].max_age_hours} hours, or none, names the failed step watchdog_m1 on /record. radar: whether ho-radar published data/<radar_date>/summary.json (yesterday, from 06:00Z); missing names watchdog_radar. witness receipt batches: a receipt over 2 hours old with no batch while no batch was made in the last hour, or a batch whose Bitcoin proof is open after 48 hours, names ${WATCHDOG_ANCHORS_STEP}. witness store: a database size or a day's rows read over its alarm level names ${WATCHDOG_STORE_STEP}. mailpoller: the finish time of the newest successful run of ${WATCHDOG_MAILPOLLER_REPO} ${WATCHDOG_MAILPOLLER_WORKFLOW} on GitHub Actions; over ${WATCHDOG_MAILPOLLER_MAX_AGE_HOURS} hours, or unreadable, names ${WATCHDOG_MAILPOLLER_STEP}. It shows the poller ran and succeeded, not that state was saved or mail relayed (a failed run already emails the founder). A stale step whose producer's newest GitHub Actions run failed with every job never started (no runner assigned, no step run, done within 60 seconds), the way GitHub stops jobs for billing, is shown under blocked_steps on /record as ${BLOCKED_ON_BILLING}, not as a failed step.`,
 					},
 					dispatcher: {
 						token_configured: !!env.GITHUB_DISPATCH_TOKEN,
@@ -20340,19 +21786,25 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							description:  'Unlimited calls/day. Unlimited webhooks. Dedicated support and direct engineering access; service levels by agreement after the public beta.',
 							features:     ['Unlimited calls/day', 'Unlimited webhooks', '28 exchanges', 'Dedicated support', 'Paddle billing'],
 						},
-						// H3a (G6): Chirindo Witness. The free pool and the two
+						// H3a (G6): Chirindo Witness. The free allowance and the two
 						// Evidence plans, projected from the constants the witness
 						// enforces. The plans are bought with their custody plan id.
 						{
 							id:                  'witness_free',
-							name:                'Chirindo Witness, free pool',
+							name:                'Chirindo Witness, free',
 							plan:                null,
 							price_usd:           0,
 							price_label:         'Free',
 							interval:            null,
-							checkpoints_per_day: WITNESS_DAILY_CAP,
-							pool:                'shared by every anonymous caller',
-							provision:           `POST ${WITNESS_SUBMIT_URL} with no key`,
+							checkpoints_per_day: WITNESS_KEY_DAILY_FREE,
+							counted_per:         'log key (kid)',
+							per_address_per_day:  WITNESS_ADDRESS_DAILY_FREE,
+							new_log_keys_per_address_per_day: WITNESS_ADDRESS_NEW_KEYS,
+							safety_limit_per_day: WITNESS_DAILY_CAP,
+							safety_limit_for_new_log_keys_per_day: WITNESS_NEW_KEYS_DAILY_CAP,
+							safety_limit_for_log_keys_of_the_last_7_days_per_day: WITNESS_RECENT_KEYS_DAILY_CAP,
+							description:         `Each log key has its own ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Also: ${WITNESS_ADDRESS_LIMITS_TEXT}. A safety limit of ${formatCallsGrouped(WITNESS_DAILY_CAP)} per UTC day covers all anonymous callers together, ${WITNESS_SHARES_TEXT}; once it is reached, new anonymous checkpoints are refused until 00:00 UTC.`,
+							provision:           `POST ${WITNESS_SUBMIT_URL} with no Authorization header`,
 							introductory_until:  null,
 						},
 						// B-445: the opt-in paid lane, priced from X402_RESOURCE_SPECS.
@@ -20366,7 +21818,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							interval:            null,
 							checkpoints_per_day: null,
 							provision:           `POST ${WITNESS_SUBMIT_URL} with no key, the header Witness-Spec: 0.6 and an x402 payment`,
-							description:         'Opt-in only: a request without Witness-Spec: 0.6, or with a key, is never charged. Paid checkpoints do not use the free pool.',
+							description:         'Opt-in only: a request without Witness-Spec: 0.6, or with a key, is never charged. Paid checkpoints do not use the free allowance.',
 							introductory_until:  null,
 						},
 						{
@@ -20562,16 +22014,16 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 						body: JSON.stringify({
 							from:    'Headless Oracle <hello@headlessoracle.com>',
 							to:      [FOUNDER_NOTIFICATION_EMAIL],
-							subject: `Referee intake: ${intakeValues.implementation}`,
+							subject: `Referee intake: ${safeIdent(intakeValues.implementation)}`,
 							html: `<p>A conformance entry intake was submitted. Nothing is scheduled automatically.</p>
 <ul>
-<li><strong>Implementation:</strong> ${intakeValues.implementation}</li>
-<li><strong>Repository or URL:</strong> ${intakeValues.repository_or_url}</li>
-<li><strong>Format:</strong> ${intakeValues.format}</li>
-<li><strong>Version:</strong> ${intakeValues.version}</li>
-<li><strong>Methodology version read:</strong> ${intakeValues.methodology_version_read}</li>
+<li><strong>Implementation:</strong> ${quoteForMail(intakeValues.implementation)}</li>
+<li><strong>Repository or URL:</strong> ${quoteForMail(intakeValues.repository_or_url)}</li>
+<li><strong>Format:</strong> ${quoteForMail(intakeValues.format)}</li>
+<li><strong>Version:</strong> ${quoteForMail(intakeValues.version)}</li>
+<li><strong>Methodology version read:</strong> ${quoteForMail(intakeValues.methodology_version_read)}</li>
 <li><strong>Consents to be named:</strong> ${intakeConsent ? 'yes' : 'no'}</li>
-<li><strong>Contact:</strong> ${intakeEmail}</li>
+<li><strong>Contact:</strong> ${quoteForMail(intakeEmail)}</li>
 <li><strong>Intake id:</strong> ${intakeId}</li>
 <li><strong>Paddle transaction:</strong> ${intakeCheckout.transactionId}</li>
 </ul>
@@ -21078,7 +22530,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 				const fromParam = url.searchParams.get('from') ?? null;
 
 				if (micParam && !MARKET_CONFIGS[micParam]) {
-					return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${micParam}. See /v5/exchanges.` }, 400);
+					return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(micParam)}. See /v5/exchanges.` }, 400);
 				}
 
 				try {
@@ -21594,7 +23046,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 		if (cardMatch) {
 			const cardMic = cardMatch[1];
 			if (!MARKET_CONFIGS[cardMic]) {
-				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${cardMic}. See /v5/exchanges.` }, 404);
+				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(cardMic)}. See /v5/exchanges.` }, 404);
 			}
 			const cardCacheKey = `card_svg:${cardMic}`;
 			const cachedSvg = await env.ORACLE_TELEMETRY.get(cardCacheKey);
@@ -21632,7 +23084,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 		if (badgeMatch) {
 			const badgeMic = badgeMatch[1];
 			if (!MARKET_CONFIGS[badgeMic]) {
-				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${badgeMic}. See /v5/exchanges.` }, 404);
+				return json({ error: 'INVALID_MIC', message: `Unknown exchange: ${safeIdent(badgeMic)}. See /v5/exchanges.` }, 404);
 			}
 			const badgeStatus = getScheduleStatus(badgeMic, now).status;
 			const colors: Record<string, string> = {
@@ -21982,7 +23434,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[sampleVenue]) {
 				return sampleStrip(json({
 					error:     'UNKNOWN_VENUE',
-					message:   `Unsupported venue: ${sampleVenue}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported venue: ${safeIdent(sampleVenue)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400));
 			}
@@ -22161,7 +23613,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[safeVenue]) {
 				return json({
 					error:     'UNKNOWN_VENUE',
-					message:   `Unsupported venue: ${safeVenue}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported venue: ${safeIdent(safeVenue)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400);
 			}
@@ -22380,7 +23832,7 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 			if (!MARKET_CONFIGS[v1Mic]) {
 				return v1Strip(json({
 					error:     'UNKNOWN_MIC',
-					message:   `Unsupported exchange: ${v1Mic}. See /v5/exchanges for supported markets.`,
+					message:   `Unsupported exchange: ${safeIdent(v1Mic)}. See /v5/exchanges for supported markets.`,
 					supported: SUPPORTED_EXCHANGES.map((e) => e.mic),
 				}, 400));
 			}
@@ -22484,6 +23936,19 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 				ctx.waitUntil(
 					runWatchdog(env).catch((err) => {
 						console.error(`WATCHDOG_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+					}),
+				);
+			}
+			// Witness v0.7: batch new receipts and tie them to Bitcoin, in the minutes
+			// that end in 3 (no new cron trigger). By scheduledTime, so a run that
+			// starts late still takes its slot, the hourly upkeep included.
+			const slotMinute = new Date(event.scheduledTime).getUTCMinutes();
+			if (slotMinute % WITNESS_ANCHOR_EVERY_MIN === WITNESS_ANCHOR_MINUTE) {
+				ctx.waitUntil(
+					runWitnessAnchorJob(env, { upkeep: slotMinute === WITNESS_ANCHOR_UPKEEP_MINUTE }).then((run) => {
+						if (run.batch !== null || run.external_subrequests > 0) console.log(JSON.stringify({ event: 'WITNESS_ANCHOR_RUN', ...run }));
+					}).catch((err) => {
+						console.error(`WITNESS_ANCHOR_ERROR: ${err instanceof Error ? err.message : String(err)}`);
 					}),
 				);
 			}

@@ -77,7 +77,7 @@
 | GET | /v5/status?mic=<MIC> | Any valid key | Signed receipt, receipt_mode='live'. x402 path available keyless. |
 | GET | /v5/status/realtime?mic=<MIC> | Any valid key | Signed receipt + halt_monitor.active_realtime_override. |
 | GET | /v5/batch?mics=<CSV> | Any valid key | Array of independently signed receipts + summary { safe_to_execute }. |
-| GET | /v5/account | Any valid key | { plan, status, key_prefix }. |
+| GET | /v5/account | Any valid key | { plan, status, key_prefix }; for an Evidence plan also witness { receipts_per_day, receipts_used_today, resets_in_seconds }. |
 | GET | /v5/usage | Any valid key | Daily/monthly usage, limits, rate_limit_resets_at, upgrade_url. |
 | GET | /v5/archive?mic=&date= | Builder+ | Historical receipt archive (requires Supabase receipt_audit table). |
 | GET | /v5/stream?mic= | Any valid key | SSE stream of signed receipts every 30s (Durable Object). |
