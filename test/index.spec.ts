@@ -20376,6 +20376,12 @@ describe('H3a: agent-facing surfaces lead with Chirindo', () => {
 		expect(referee.programmes).toBe('by invoice after a conversation; write to mike@headlessoracle.com with the subject Programme');
 		referee.neutrality = 'A paid entry buys the run and the published record, never the verdict. Every entry carries an Interests section: the referee is the author of a competing format; independence is not claimed; recomputability from pinned bytes is claimed; the text and the implementation are scored separately; a finding stands until its author corrects the record, and the correction is published beside it. Verification of any receipt is free, always.';
 		referee.programmes = 'by invoice after a conversation; use the intake';
+		// 2026-12-26: the introductory window was dropped on the founder's word; no amount
+		// moved. With the two earlier values put back, the rest hashes to the same pin.
+		expect(referee.introductory).toBe(false);
+		expect(referee.introductory_until).toBeNull();
+		referee.introductory = true;
+		referee.introductory_until = '2026-12-31';
 		rest.referee = referee;
 		expect(await sha256Hex(JSON.stringify(rest))).toBe('03c9cd531c91d5a72419c58c98da2c9f39a61a11f82bef12b7396803377777ce');
 	});
