@@ -106,7 +106,9 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 		const look = (where: string, s: Src) => {
 			if (!s || !s.confidence || !s.check_ref) { bad.push(`${where}: no confidence or check reference`); return; }
 			if (s.confidence === 'NOT CHECKED') return;
-			if (!s.publisher || !s.url || s.date_read !== '2026-11-21' || !s.how_read || s.page_date === null) bad.push(`${where}: incomplete source`);
+			// L-19: an entry added by the read of 2026-12-27 carries that date and says so in its check_ref.
+			const readOk = s.date_read === '2026-11-21' || (s.date_read === '2026-12-27' && s.check_ref.startsWith('L-19 '));
+			if (!s.publisher || !s.url || !readOk || !s.how_read || s.page_date === null) bad.push(`${where}: incomplete source`);
 			if (!s.quote && !s.confidence.includes('NO WORDS QUOTED')) bad.push(`${where}: no deciding words`);
 		};
 		for (const [mic, v] of Object.entries(VENUES)) {
@@ -197,7 +199,8 @@ const named: [string, string, string, string][] = [
 	['XNZE', '2026-07-09T23:00:00Z', 'CLOSED', 'Fri 10 Jul 2026 11:00 NZST, Matariki'],
 	['XSHG', '2026-10-08T02:00:00Z', 'OPEN', 'Thu 8 Oct 2026 10:00 CST, trading resumed after National Day'],
 	// Ruling R5: a year with no published calendar has no list, so UNKNOWN on its trading days
-	['XNSE', '2027-01-13T05:30:00Z', 'UNKNOWN', 'Wed 13 Jan 2027 11:00 IST, no 2027 calendar published (R5)'],
+	// L-19 (2026-12-27): XNSE, XIST and XBSP now have their exchanges' own 2027 lists
+	['XNSE', '2027-01-13T05:30:00Z', 'OPEN', 'Wed 13 Jan 2027 11:00 IST, a trading day on NSE circular 173/2026 (L-19; was UNKNOWN under R5)'],
 	['XNSE', '2027-01-16T05:30:00Z', 'CLOSED', 'Sat 16 Jan 2027 11:00 IST, its weekend (R5, unchanged)'],
 	['XBOM', '2027-01-13T05:30:00Z', 'UNKNOWN', 'Wed 13 Jan 2027 11:00 IST (R5)'],
 	['XBOM', '2027-01-16T05:30:00Z', 'CLOSED', 'Sat 16 Jan 2027, its weekend (R5, unchanged)'],
@@ -205,9 +208,9 @@ const named: [string, string, string, string][] = [
 	['XSAU', '2027-01-15T08:00:00Z', 'CLOSED', 'Fri 15 Jan 2027, its weekend (R5, unchanged)'],
 	['XDFM', '2027-01-11T07:00:00Z', 'UNKNOWN', 'Mon 11 Jan 2027 11:00 GST (R5)'],
 	['XDFM', '2027-01-10T07:00:00Z', 'CLOSED', 'Sun 10 Jan 2027, its weekend (R5)'],
-	['XIST', '2027-01-13T09:00:00Z', 'UNKNOWN', 'Wed 13 Jan 2027 12:00 TRT (R5)'],
+	['XIST', '2027-01-13T09:00:00Z', 'OPEN', 'Wed 13 Jan 2027 12:00 TRT, a trading day on the 2027 holiday schedule (L-19; was UNKNOWN under R5)'],
 	['XIST', '2027-01-16T09:00:00Z', 'CLOSED', 'Sat 16 Jan 2027, its weekend (R5, unchanged)'],
-	['XBSP', '2027-01-13T15:00:00Z', 'UNKNOWN', 'Wed 13 Jan 2027 12:00 BRT (R5)'],
+	['XBSP', '2027-01-13T15:00:00Z', 'OPEN', 'Wed 13 Jan 2027 12:00 BRT, a trading day on the B3 Calendario do mercado 2027 (L-19; was UNKNOWN under R5)'],
 	['XBSP', '2027-01-16T15:00:00Z', 'CLOSED', 'Sat 16 Jan 2027, its weekend (R5, unchanged)'],
 ];
 

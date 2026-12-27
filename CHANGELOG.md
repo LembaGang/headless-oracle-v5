@@ -6,6 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added (2026-12-27, not deployed)
+- L-19: 2027 holiday calendars for NSE India (XNSE), B3 (XBSP) and Borsa Istanbul (XIST), each from the exchange's own 2027 calendar read on 2026-12-27 (NSE circular 173/2026 of 22 Dec 2026; B3 "Calendário do mercado 2027"; Borsa Istanbul "Equity Market 2027 Holiday Schedule"). Their 2027 trading days now answer OPEN or CLOSED instead of UNKNOWN; NSE trades on Friday 1 Jan 2027. Borsa Istanbul's two 2027 half days (8 Mar, 28 Oct) close at 12:30. XBOM, XSAU and XDFM still answer UNKNOWN on 2027 trading days: their official pages could not be read. Every date is in `data/calendar-sources.json` with its source. The `/v5/compliance` APTS-003 sentence now says 25 of 28 venues have a 2027 calendar.
+
 ### Changed (2026-12-21, deployed `8f15ea13`)
 - L-04 `blocked_on_billing` reads GitHub Actions run and job details instead of check-run annotations. The watchdog token is fine-grained and GitHub offers fine-grained tokens no Checks permission, so the annotation read could never succeed. A watched step is shown as blocked on billing only when the newest run failed and every non-skipped job on it never started: failed with no steps, no runner, within 60 seconds. Anything else, or an answer that cannot be read, leaves the step failed as before. The `/record` sentence and the founder mail now describe that signal instead of the billing message.
 

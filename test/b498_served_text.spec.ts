@@ -116,7 +116,7 @@ describe('B-498 (2): the compliance sentence on 2027 calendars matches the data 
 		const body = (await (await call('/v5/compliance')).json()) as { checks: { check: string; evidence: string }[] };
 		const ev = body.checks.find((c) => c.check === 'APTS-003')!.evidence;
 		const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
-		const m = ev.match(/for the other (\w+) \(([A-Z, ]+)\) no official 2027 calendar had been found by 21 November 2026/);
+		const m = ev.match(/for the other (\w+) \(([A-Z, ]+)\) no official 2027 calendar had been read by 27 December 2026/); // L-19: was "found by 21 November 2026" with six venues
 		expect(m, 'the sentence names the venues').not.toBeNull();
 		const named = m![2].split(',').map((x) => x.trim()).sort();
 		expect(named).toEqual(without2027().sort());

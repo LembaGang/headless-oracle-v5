@@ -1124,10 +1124,11 @@ describe('Lunch break in /v5/schedule', () => {
 			expect(body).toHaveProperty('data_coverage_years');
 			const years = body.data_coverage_years as string[];
 			expect(Array.isArray(years)).toBe(true);
-			// B-498 ruling R5: venues whose 2027 calendar was not yet published on
-			// 2026-11-21 have no 2027 list, so they cover 2026 only.
+			// B-498 ruling R5: venues whose official 2027 calendar could not be read
+			// have no 2027 list, so they cover 2026 only (L-19, 2026-12-27: XNSE, XIST
+			// and XBSP now have theirs; XBOM, XSAU and XDFM do not).
 			expect(years).toContain('2026');
-			if (['XBOM', 'XNSE', 'XSAU', 'XDFM', 'XIST', 'XBSP'].includes(mic)) expect(years).toEqual(['2026']);
+			if (['XBOM', 'XSAU', 'XDFM'].includes(mic)) expect(years).toEqual(['2026']);
 			else expect(years.length).toBeGreaterThanOrEqual(2);
 		}
 	});
@@ -1918,9 +1919,9 @@ describe('GET /v5/health', () => {
 		const dc = body.data_coverage as Record<string, unknown>;
 		expect(Array.isArray(dc.holidays)).toBe(true);
 		expect(Array.isArray(dc.half_days)).toBe(true);
-		// Every exchange has 2026 holiday data. B-498 ruling R5: six venues have no
-		// 2027 list yet (not published on 2026-11-21), so 2027 is not a year every
-		// exchange shares.
+		// Every exchange has 2026 holiday data. B-498 ruling R5: three venues (XBOM,
+		// XSAU, XDFM; L-19, 2026-12-27) have no 2027 list yet, so 2027 is not a year
+		// every exchange shares.
 		expect(dc.holidays).toContain('2026');
 		expect(dc.holidays).not.toContain('2027');
 	});

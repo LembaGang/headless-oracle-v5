@@ -4,7 +4,12 @@
 		"first": "CALCHECK_2026-11-21_our-calendars.md",
 		"second": "CALCHECK2_2026-11-21_second-check.md",
 		"read_date": "2026-11-21",
-		"code_checked": "src/index.ts at 1ce6d801876c7318d7bde657b63e81753d5d8917 (the checks cite it as /tmp/tip_index.ts)"
+		"code_checked": "src/index.ts at 1ce6d801876c7318d7bde657b63e81753d5d8917 (the checks cite it as /tmp/tip_index.ts)",
+		"l19": {
+			"what": "L-19: the 2027 calendars published after the checks of 2026-11-21, read whole by a Claude Code cloud session in its own browser (PDFs by page screenshots, HTML by accessibility snapshot); no date taken from a third-party site",
+			"read_date": "2026-12-27",
+			"code_checked": "src/index.ts at 972fffb16306924b7740f0b718fe77a009341744"
+		}
 	},
 	"confidence_classes": {
 		"OFFICIAL PAGE READ": "the exchange's own page or document was read",
@@ -3542,7 +3547,8 @@
 				"2027": {
 					"reason": "ruling R5: no official 2027 calendar published on the pages read on 2026-11-21; the engine answers UNKNOWN on 2027 trading days",
 					"quote": "C1 line 161: 2027: not yet published by NSE (the JSON read today contains 2026 only) and not found for BSE (upstox: \"None. The page covers only 2026\").",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 161"
+					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 161",
+					"recheck_2026_12_27": "Rechecked 2026-12-27 (L-19): BSE's own 2027 notice was not read. www.bseindia.com answered \"Access Denied\" (HTTP 403) to this session's browser on its holiday page and home page, the network refused the host, and the fetch tool failed at the site. Reports of a BSE 2027 equity notice of 22 Dec 2026 exist only on third-party sites, which are not used. NSE's 2027 circular is NSE's alone (in 2026 the two differed on 15 Jan), so XBOM stays UNKNOWN in 2027."
 				}
 			}
 		},
@@ -3831,13 +3837,161 @@
 						}
 					],
 					"early_closes": []
-				}
-			},
-			"years_without_list": {
+				},
 				"2027": {
-					"reason": "ruling R5: no official 2027 calendar published on the pages read on 2026-11-21; the engine answers UNKNOWN on 2027 trading days",
-					"quote": "C1 line 161: 2027: not yet published by NSE (the JSON read today contains 2026 only) and not found for BSE (upstox: \"None. The page covers only 2026\").",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 161"
+					"holidays": [
+						{
+							"date": "2027-01-26",
+							"weekday": "Tue",
+							"name": "Republic Day",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"1 January 26,2027 Tuesday Republic Day\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-10",
+							"weekday": "Wed",
+							"name": "Id-Ul-Fitr (Ramadan Eid)",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"2 March 10,2027 Wednesday Id-Ul-Fitr (Ramadan Eid)\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-22",
+							"weekday": "Mon",
+							"name": "Holi",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"3 March 22,2027 Monday Holi\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-26",
+							"weekday": "Fri",
+							"name": "Good Friday",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"4 March 26,2027 Friday Good Friday\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-04-14",
+							"weekday": "Wed",
+							"name": "Dr. Baba Saheb Ambedkar Jayanti",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"5 April 14,2027 Wednesday Dr. Baba Saheb Ambedkar Jayanti\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-04-15",
+							"weekday": "Thu",
+							"name": "Shri Ram Navami",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"6 April 15,2027 Thursday Shri Ram Navami\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-04-19",
+							"weekday": "Mon",
+							"name": "Shri Mahavir Jayanti",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"7 April 19, 2027 Monday Shri Mahavir Jayanti\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-05-17",
+							"weekday": "Mon",
+							"name": "Bakri Id",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"8 May 17,2027 Monday Bakri Id\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-06-16",
+							"weekday": "Wed",
+							"name": "Muharram",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"9 June 16,2027 Wednesday Muharram\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-10-29",
+							"weekday": "Fri",
+							"name": "Diwali Laxmi Pujan",
+							"source": {
+								"publisher": "National Stock Exchange of India (circular 173/2026, Download Ref No NSE/CMTR/78111, Capital Market Segment)",
+								"url": "https://nsearchives.nseindia.com/content/circulars/CMTR78111.pdf",
+								"page_date": "December 22, 2026 (on the circular)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, both pages read whole by screenshot in a browser (raw download refused by this session's network); cross-read with a text extraction of the same URL",
+								"quote": "\"10 October 29,2027 Friday Diwali Laxmi Pujan*\"; footnote: \"*Muhurat Trading will be conducted on Friday, October 29,2027. Timings of Muhurat Trading shall be notified subsequently.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						}
+					],
+					"early_closes": []
 				}
 			}
 		},
@@ -6192,13 +6346,191 @@
 						}
 					],
 					"early_closes": []
-				}
-			},
-			"years_without_list": {
+				},
 				"2027": {
-					"reason": "ruling R5: no B3 2027 calendar found on the page read on 2026-11-21",
-					"quote": "\"2027: not yet published on the page read.\"",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 295"
+					"holidays": [
+						{
+							"date": "2027-01-01",
+							"weekday": "Fri",
+							"name": "Confraternização Universal / New Year's Day",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Janeiro, row \"01 Confraternização Universal / New Year's Day\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-02-08",
+							"weekday": "Mon",
+							"name": "Carnaval",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Fevereiro, row \"08 Carnaval\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-02-09",
+							"weekday": "Tue",
+							"name": "Carnaval",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Fevereiro, row \"09 Carnaval\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-26",
+							"weekday": "Fri",
+							"name": "Sexta-feira Santa",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Março, row \"26 Sexta-feira Santa\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-04-21",
+							"weekday": "Wed",
+							"name": "Tiradentes",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Abril, row \"21 Tiradentes\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-05-27",
+							"weekday": "Thu",
+							"name": "Corpus Christi",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Maio, row \"27 Corpus Christi\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-09-07",
+							"weekday": "Tue",
+							"name": "Independência do Brasil",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Setembro, row \"07 Independência do Brasil\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-10-12",
+							"weekday": "Tue",
+							"name": "Nossa Srª Aparecida",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Outubro, row \"12 Nossa Srª Aparecida\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-11-02",
+							"weekday": "Tue",
+							"name": "Finados",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Novembro, row \"02 Finados\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-11-15",
+							"weekday": "Mon",
+							"name": "Proclamação da República",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Novembro, row \"15 Proclamação da República\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-12-24",
+							"weekday": "Fri",
+							"name": "Véspera de Natal (Expediente interno nas instituições bancárias sem sessão de negociação ...)",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Dezembro, row \"24 Véspera de Natal (Expediente interno nas instituições bancárias sem sessão de negociação ...)\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-12-31",
+							"weekday": "Fri",
+							"name": "Expediente interno nas instituições bancárias (sem sessão de negociação na B3)",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page; the 2027 panel first appeared in ho-radar's run of 2026-12-23 (ho-radar 3f0da46)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel and all twelve month tables read whole in a browser (accessibility snapshot); the English edition (en_us .../trading-calendar/holidays/) showed only January and February",
+								"quote": "Dezembro, row \"31 Expediente interno nas instituições bancárias (sem sessão de negociação na B3)\": Listado B3: \"Não haverá negociação nos mercados de renda variável, renda fixa privada, ETF de renda fixa e de derivativos listados, bem como no mercado de empréstimo de ativos\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						}
+					],
+					"early_closes": []
 				}
 			}
 		},
@@ -6987,13 +7319,209 @@
 							}
 						}
 					]
-				}
-			},
-			"years_without_list": {
+				},
 				"2027": {
-					"reason": "ruling R5: no Borsa Istanbul 2027 calendar found on the page read on 2026-11-21",
-					"quote": "\"2027: not yet published by Borsa Istanbul on the page read (year list ends at 2026).\"",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 207"
+					"holidays": [
+						{
+							"date": "2027-01-01",
+							"weekday": "Fri",
+							"name": "New Year's Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Friday, January 1, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-09",
+							"weekday": "Tue",
+							"name": "Ramadan Feast",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Tuesday, March 9, 2027 Wednesday March 10, 2027 and Thursday, March 11, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-10",
+							"weekday": "Wed",
+							"name": "Ramadan Feast",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Tuesday, March 9, 2027 Wednesday March 10, 2027 and Thursday, March 11, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-03-11",
+							"weekday": "Thu",
+							"name": "Ramadan Feast",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Tuesday, March 9, 2027 Wednesday March 10, 2027 and Thursday, March 11, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-04-23",
+							"weekday": "Fri",
+							"name": "National Sovereignty and Children's Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Friday, April 23, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-05-17",
+							"weekday": "Mon",
+							"name": "Eid Al-Adha (Feast of the Sacrifice)",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Saturday, May 15, 2027 Sunday, May 16, 2027 Monday, May 17, 2027 Tuesday, May 18, 2027 and Wednesday, May 19, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-05-18",
+							"weekday": "Tue",
+							"name": "Eid Al-Adha (Feast of the Sacrifice)",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Saturday, May 15, 2027 Sunday, May 16, 2027 Monday, May 17, 2027 Tuesday, May 18, 2027 and Wednesday, May 19, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-05-19",
+							"weekday": "Wed",
+							"name": "Eid Al-Adha (Feast of the Sacrifice) / Commemoration of Atatürk, Youth and Sports Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Saturday, May 15, 2027 Sunday, May 16, 2027 Monday, May 17, 2027 Tuesday, May 18, 2027 and Wednesday, May 19, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-07-15",
+							"weekday": "Thu",
+							"name": "Democracy and National Unity Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Thursday, July 15, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-08-30",
+							"weekday": "Mon",
+							"name": "Victory Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Monday, August 30, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-10-29",
+							"weekday": "Fri",
+							"name": "Republic Day",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Markets will be closed on Friday, October 29, 2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						}
+					],
+					"early_closes": [
+						{
+							"date": "2027-03-08",
+							"weekday": "Mon",
+							"close": "12:30",
+							"name": "Eve of Ramadan Feast (half day)",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"On Monday, March 8, 2027 trading will be half day.\" (no time given). Time: Borsa Istanbul equity-market trading-hours page (https://www.borsaistanbul.com/en/markets/equity-market/trading-hours, no date on page, footer \"Borsa Istanbul © 2013-2025\", read 2026-12-27 by screenshot), table \"CONTINUOUS TRADING METHOD (HALF DAYS)\": continuous trading \"10:00-12:30\", then closing call auction 12:30-12:35 and trades at closing price to 12:40; on normal days continuous trading is \"10:00-18:00\", the close MARKET_CONFIGS uses",
+								"confidence": "OFFICIAL PAGE READ (date); TIME FROM THE OFFICIAL TRADING-HOURS PAGE",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						},
+						{
+							"date": "2027-10-28",
+							"weekday": "Thu",
+							"close": "12:30",
+							"name": "Eve of Republic Day (half day)",
+							"source": {
+								"publisher": "Borsa Istanbul (\"Borsa İstanbul A.Ş. Equity Market 2027 Holiday Schedule\", Appendix-3, linked from https://www.borsaistanbul.com/en/official-holidays under 2027)",
+								"url": "https://www.borsaistanbul.com/files/equity-market-2027-holiday-schedule.pdf",
+								"page_date": "no date in the PDF; the holidays page that links it moved in ho-radar's run of 2026-12-22 (ho-radar 1ffe915)",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, one page, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"On Thursday, October 28, 2027 trading will be half day.\" (no time given). Time: Borsa Istanbul equity-market trading-hours page (https://www.borsaistanbul.com/en/markets/equity-market/trading-hours, no date on page, footer \"Borsa Istanbul © 2013-2025\", read 2026-12-27 by screenshot), table \"CONTINUOUS TRADING METHOD (HALF DAYS)\": continuous trading \"10:00-12:30\", then closing call auction 12:30-12:35 and trades at closing price to 12:40; on normal days continuous trading is \"10:00-18:00\", the close MARKET_CONFIGS uses",
+								"confidence": "OFFICIAL PAGE READ (date); TIME FROM THE OFFICIAL TRADING-HOURS PAGE",
+								"check_ref": "L-19 read of 2026-12-27 (headless-oracle-v5 PR body and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -7228,7 +7756,8 @@
 				"2027": {
 					"reason": "ruling R5: no Tadawul 2027 calendar found on any page read on 2026-11-21",
 					"quote": "\"2027: not yet published on any page read.\"",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 174"
+					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 174",
+					"recheck_2026_12_27": "Rechecked 2026-12-27 (L-19): the Saudi Exchange holiday-calendar page (https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en) answered \"Access Denied\" (HTTP 403) to this session's browser and the fetch tool failed at the site; no official 2027 calendar was read."
 				}
 			}
 		},
@@ -7508,7 +8037,8 @@
 				"2027": {
 					"reason": "ruling R5: no DFM 2027 circular found on the pages read on 2026-11-21 (the 2026 circular was issued 29/12/2025)",
 					"quote": "\"2027: not yet published on any page read (the 2026 circular was issued 29/12/2025).\"",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 192"
+					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 192",
+					"recheck_2026_12_27": "Rechecked 2026-12-27 (L-19): DFM's circulars list (https://www.dfm.ae/the-exchange/regulation/circulars) stopped this session's browser at a security check that failed by itself (\"Failed to verify your browser\", Code 11); the fetch tool failed at dfm.ae; a web search found no DFM 2027 holiday circular (the 2026 one, 12/2025, was issued 29/12/2025)."
 				}
 			},
 			"notes": [
@@ -10014,11 +10544,14 @@
 		"XSAU 22 Feb 2026 Founding Day: kept as it was, NOT CHECKED (first check line 174 could not fetch the Tadawul notice).",
 		"XLON 2026 dates before 31 Aug (1 Jan, 3 Apr, 6 Apr, 4 May, 25 May): kept unchanged, NOT CHECKED (the LSE page read starts at 31 Aug 2026).",
 		"Hours not checked by either check, carried over unchanged: XBSP, XIST, XJSE, XNZE, XSWX, XMIL, XBOM, XNSE, XSHE, XPAR, XCBT, XNYM. XCBO normal close 16:15 is the index-option close; equity options close 16:00 (noted by both checks, not changed).",
-		"Ruling R5: no 2027 holiday list for XBOM, XNSE, XSAU, XDFM, XIST, XBSP (no official 2027 calendar found on the pages the two checks read on 2026-11-21); the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The health endpoint's data_coverage.holidays (the years every venue shares) therefore lists 2026 only.",
+		"Ruling R5 (as of L-19, 2026-12-27): XNSE, XBSP and XIST now carry their exchanges' own 2027 lists. XBOM, XSAU and XDFM still have no 2027 list (their official pages refused this session; reasons under years_without_list), so the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The earlier text of this item: Ruling R5: no 2027 holiday list for XBOM, XNSE, XSAU, XDFM, XIST, XBSP (no official 2027 calendar found on the pages the two checks read on 2026-11-21); the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The health endpoint's data_coverage.holidays (the years every venue shares) therefore lists 2026 only.",
 		"XKRX 2027 is the KASI preliminary list (ruling R6); XSHG and XSHE 2027 come from the State Council notice of 5 Nov 2026 (ruling R6); the exchanges' own 2027 notices were not found on the pages read on 2026-11-21.",
 		"XDFM 2 and 3 Mar 2026, a fact and not a calendar entry: trading on DFM was suspended on both days by an unscheduled closure. DFM Circular No 03/2026 \"Market closure\" (Issuance Date 01/03/2026; https://assets.dfm.ae/docs/default-source/circulars/dfm/03-2026-market-closure-final-e.pdf, raw PDF) says: \"DFM confirms that trading on the Dubai Financial Market will be suspended effective Monday, 2 March 2026 and on Tuesday 3 March 2026, in line with the Authority’s decision.\" DFM Circular No 05/2026 \"Resumption of Trading\" (Issuance Date 03/03/2026; https://assets.dfm.ae/docs/default-source/circulars/05-2026-resumption-of-trading-english.pdf, raw PDF) says: \"DFM announces the resumption of trading on the Dubai Financial Market on Wednesday, 4 March 2026.\" A schedule calendar cannot foresee such a closure, and XDFM was not yet in the code then (it was added on 17 Mar 2026).",
 		"Served text outside MARKET_CONFIGS described XDFM as having a Fri/Sat weekend and a 14:00 close, and XSES as having no lunch break, at 1ce6d80 (src/index.ts about lines 9495, 9593-9594, 11732, 21402 there). B-498 (1) changes data only; the served text is corrected in a separate commit. Not corrected by B-498 and still contradicting MARKET_CONFIGS in /llms-full.txt: XBSP close 17:00 (data 17:55), XMIL close 17:30 (data 17:35), XCBT and XNYM weekend Sat/Sun (data Sat, Sunday opening 17:00 CT); and the /v5/changelog 5.0 line \"Fri/Sat for XSAU, XDFM\". The XCBO timezone in /llms-full.txt (America/Chicago, against America/New_York in the data) was made to agree with the code in the served-text commit; neither check gives a time zone from Cboe's own hours page (first check line 266 and second check line 20 quote \"9:30 a.m. 4:15 p.m.\" with no zone), and the Eastern-time wording in the checks' Cboe material concerns early-close times only: the FX News Group report quoted at second check line 20 (\"RTH for these options will end at 1:00 p.m. ET\") and the second check's own summary at line 21.",
 		"XDFM 2026: DFM's own per-holiday circulars were read on 2026-11-21 (raw PDFs from assets.dfm.ae; neither check had read them). 06/2026 (17/03/2026) confirms 19 and 20 Mar. 08/2026 (19/05/2026) confirms 26 to 29 May. 09/2026 (11/06/2026) gives the New Hijri Year closure as Monday 15 Jun, with work resuming Tuesday 16 Jun, so 16 Jun was replaced by 15 Jun. 11/2026 (24/08/2026) gives the Prophet's Birthday closure as Friday 28 Aug, resuming Monday 31 Aug, so 25 Aug was replaced by 28 Aug. The later official circular decides.",
-		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read."
+		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read.",
+		"L-19 (2026-12-27): XNSE Friday 29 Oct 2027 is a trading holiday (Diwali Laxmi Pujan) on which NSE holds Muhurat Trading; the circular says \"Timings of Muhurat Trading shall be notified subsequently.\" The day is listed as a holiday, so the engine reads CLOSED during the Muhurat session too. Add the session when NSE publishes its time (a non-overnight venue cannot take special_sessions today; see the next item).",
+		"L-19 (2026-12-27): XBSP Wednesday 10 Feb 2027 (Ash Wednesday) opens at 13:00 (\"A negociação e o registro terão início às 13h\", B3 Calendário do mercado 2027). The engine has no field for a one-day late open, so the data reads OPEN from 10:00 that day, as on 18 Feb 2026 (item above). A per-date late-open field (or special_sessions allowed on non-overnight venues) would fix both, and XKRX's first-trading-day opens.",
+		"L-19 (2026-12-27): XIST half-day close. The 2027 half days (8 Mar, 28 Oct) close at 12:30, the end of continuous trading on half days on Borsa Istanbul's equity-market trading-hours page, consistent with the 18:00 normal close (the end of continuous trading on normal days). The 2026 half days keep 13:00 from the 2026 holidays table (\"Until 13:00\"); on that reading they read OPEN 12:30 to 13:00 when only the closing auction (to 12:35) and closing-price trades (to 12:40) ran. All three 2026 dates are past; not changed here."
 	]
 }

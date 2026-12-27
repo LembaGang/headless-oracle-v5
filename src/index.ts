@@ -715,9 +715,11 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-11-24', // Prakash Gurpurb Sri Guru Nanak Dev
 				'2026-12-25', // Christmas
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// No '2027' list on purpose (ruling R5): BSE's own 2027 notice could not be read.
+			// Rechecked 2026-12-27 (L-19): www.bseindia.com refused this session's browser
+			// (HTTP 403, Access Denied) and its network; NSE's 2027 circular is NSE's alone
+			// (2026 differed by one date), so the engine answers UNKNOWN on 2027 trading days.
+			// See data/calendar-sources.json.
 		},
 	},
 
@@ -745,9 +747,22 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-11-24', // Prakash Gurpurb Sri Guru Nanak Dev
 				'2026-12-25', // Christmas
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// L-19: NSE circular 173/2026 (NSE/CMTR/78111), 22 Dec 2026, "Trading holidays for
+			// the calendar year 2027", read whole on 2026-12-27. Its weekday table only; the
+			// nine holidays it lists on a Saturday or Sunday are weekends here already.
+			// Friday 1 Jan 2027 is not a holiday on it, so the market trades that day.
+			'2027': [
+				'2027-01-26', // Republic Day
+				'2027-03-10', // Id-Ul-Fitr (Ramadan Eid)
+				'2027-03-22', // Holi
+				'2027-03-26', // Good Friday
+				'2027-04-14', // Dr. Baba Saheb Ambedkar Jayanti
+				'2027-04-15', // Shri Ram Navami
+				'2027-04-19', // Shri Mahavir Jayanti
+				'2027-05-17', // Bakri Id
+				'2027-06-16', // Muharram
+				'2027-10-29', // Diwali Laxmi Pujan (Muhurat Trading that day, timings "notified subsequently"; not modelled)
+			],
 		},
 	},
 
@@ -964,9 +979,27 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-12-25', // Christmas Day
 				'2026-12-31', // New Year's Eve
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// L-19: B3's "Calendário do mercado 2027" (holidays page, Portuguese edition; all
+			// twelve months; the English edition showed only January and February), read whole
+			// on 2026-12-27. Listed: every day on which it says "Não haverá negociação nos
+			// mercados de renda variável". US holidays there affect only B3's FX clearing and
+			// are not closures. Ash Wednesday 10 Feb 2027 opens at 13:00 ("A negociação e o
+			// registro terão início às 13h"); the engine has no field for a late open, so it
+			// is not modelled, as with 18 Feb 2026 (open item).
+			'2027': [
+				'2027-01-01', // Confraternização Universal (New Year's Day)
+				'2027-02-08', // Carnaval
+				'2027-02-09', // Carnaval
+				'2027-03-26', // Sexta-feira Santa (Good Friday)
+				'2027-04-21', // Tiradentes
+				'2027-05-27', // Corpus Christi
+				'2027-09-07', // Independência do Brasil
+				'2027-10-12', // Nossa Srª Aparecida
+				'2027-11-02', // Finados (All Souls' Day)
+				'2027-11-15', // Proclamação da República
+				'2027-12-24', // Véspera de Natal (no trading session)
+				'2027-12-31', // Expediente interno nas instituições bancárias (no trading session)
+			],
 		},
 	},
 
@@ -1032,8 +1065,13 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 	// ── Turkey ─────────────────────────────────────────────────────────────────
 	// No DST since 2016. TRT = UTC+3 year-round.
 	// Islamic holidays (Eid al-Fitr, Eid al-Adha) shift ~11 days earlier each year.
-	// 2026 dates are from Borsa Istanbul's official holidays page; no 2027 calendar
-	// was found on the page read on 2026-11-21, so there is no 2027 list (ruling R5).
+	// 2026 dates are from Borsa Istanbul's official holidays page. 2027 (L-19): Borsa
+	// Istanbul's "Equity Market 2027 Holiday Schedule" (PDF linked from the same page),
+	// read whole on 2026-12-27. It says "trading will be half day" on 8 Mar and 28 Oct 2027
+	// without a time; the close used is the end of continuous trading on half days,
+	// 12:30, from Borsa Istanbul's equity-market trading-hours page (normal days end
+	// continuous trading at 18:00, the close here). The 2026 half days keep the 13:00 of
+	// the 2026 holidays table ("Until 13:00"); that difference is an open item.
 	XIST: {
 		name: 'Borsa Istanbul',
 		timezone: 'Europe/Istanbul',
@@ -1052,14 +1090,26 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-07-15', // Democracy and National Unity Day
 				'2026-10-29', // Republic Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			'2027': [
+				'2027-01-01', // New Year's Day
+				'2027-03-09', // Ramadan Feast
+				'2027-03-10', // Ramadan Feast
+				'2027-03-11', // Ramadan Feast
+				'2027-04-23', // National Sovereignty and Children's Day
+				'2027-05-17', // Eid Al-Adha (Feast of the Sacrifice)
+				'2027-05-18', // Eid Al-Adha (Feast of the Sacrifice)
+				'2027-05-19', // Eid Al-Adha / Commemoration of Atatürk, Youth and Sports Day
+				'2027-07-15', // Democracy and National Unity Day
+				'2027-08-30', // Victory Day
+				'2027-10-29', // Republic Day
+			],
 		},
 		halfDays: [
 			{ date: '2026-03-19', closeHour: 13, closeMinute: 0 }, // Ramadan Feast eve (half day)
 			{ date: '2026-05-26', closeHour: 13, closeMinute: 0 }, // Eid Al-Adha eve (half day)
 			{ date: '2026-10-28', closeHour: 13, closeMinute: 0 }, // Republic Day eve (half day)
+			{ date: '2027-03-08', closeHour: 12, closeMinute: 30 }, // Eve of Ramadan Feast (half day)
+			{ date: '2027-10-28', closeHour: 12, closeMinute: 30 }, // Eve of Republic Day (half day)
 		],
 	},
 
@@ -1090,9 +1140,10 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-05-28', // Eid al-Adha holiday
 				'2026-09-23', // Saudi National Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// No '2027' list on purpose (ruling R5): rechecked 2026-12-27 (L-19); the Saudi
+			// Exchange holiday-calendar page refused this session's browser (HTTP 403) and the
+			// fetch tool, so no official 2027 calendar was read. UNKNOWN on 2027 trading days.
+			// See data/calendar-sources.json.
 		},
 	},
 
@@ -1127,9 +1178,11 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-12-02', // UAE National Day
 				'2026-12-03', // UAE National Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// No '2027' list on purpose (ruling R5): rechecked 2026-12-27 (L-19); DFM's
+			// circulars list stopped this session's browser at a security check it failed
+			// ("Failed to verify your browser"), and a web search found no DFM 2027 circular
+			// (the 2026 one was issued 29/12/2025). UNKNOWN on 2027 trading days.
+			// See data/calendar-sources.json.
 		},
 	},
 
@@ -20034,7 +20087,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							check:    'APTS-003',
 							name:     'settlement_window',
 							status:   'pass',
-							evidence: 'Lunch break sessions (XJPX, XHKG, XSHG, XSHE, XSES), early close days, religious holidays (Eid Al-Fitr for XSAU/XDFM), holiday calendars for 2026 at all 28 exchanges across 6 regions, and for 2027 at 22 of them; for the other six (XBOM, XNSE, XBSP, XIST, XSAU, XDFM) no official 2027 calendar had been found by 21 November 2026, so the service answers UNKNOWN for them on 2027 days outside their weekends',
+							evidence: 'Lunch break sessions (XJPX, XHKG, XSHG, XSHE, XSES), early close days, religious holidays (Eid Al-Fitr for XSAU/XDFM), holiday calendars for 2026 at all 28 exchanges across 6 regions, and for 2027 at 25 of them; for the other three (XBOM, XSAU, XDFM) no official 2027 calendar had been read by 27 December 2026, so the service answers UNKNOWN for them on 2027 days outside their weekends',
 						},
 						{
 							check:    'APTS-004',
