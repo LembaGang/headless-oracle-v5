@@ -26,7 +26,7 @@ type Venue = {
 	lunch_break: { start: string; end: string } | null;
 	alwaysOpen?: boolean;
 	overnightSession?: boolean;
-	years: Record<string, { holidays: { date: string; weekday: string; source: Src; second_source?: Src }[]; early_closes: { date: string; close: string; source: Src }[]; special_sessions?: { date: string; weekday: string; windows: { start: string; end: string }[]; source: Src }[] }>;
+	years: Record<string, { holidays: { date: string; weekday: string; source: Src; second_source?: Src }[]; early_closes: { date: string; close: string; source: Src }[]; special_sessions?: { date: string; weekday: string; windows: { start: string; end: string }[]; source: Src }[]; late_opens?: { date: string; weekday: string; open: string; source: Src }[]; hours_unconfirmed?: { date: string; weekday: string; source: Src }[] }>;
 	years_without_list?: Record<string, unknown>;
 	weekends_source: Src;
 	lunch_break_source: Src;
@@ -70,6 +70,15 @@ function disagreements(mic: string, c: ReturnType<typeof scheduleConfigFor>, s: 
 	const srcSpecial = new Set(Object.values(s.years).flatMap((y) => (y.special_sessions ?? []).map((x) => `${x.date} ${x.windows.map((w) => `${w.start}-${w.end}`).join(',')}`)));
 	for (const e of codeSpecial) if (!srcSpecial.has(e)) bad.push(`${mic} special session ${e}: in the code, no source entry`);
 	for (const e of srcSpecial) if (!codeSpecial.has(e)) bad.push(`${mic} special session ${e}: source entry, not in the code`);
+	// L-19: per-date late opens and dates whose changed hours are not yet read, both directions.
+	const codeLate = new Set((c.lateOpens ?? []).map((l) => `${l.date} ${hm(l.openHour, l.openMinute)}`));
+	const srcLate = new Set(Object.values(s.years).flatMap((y) => (y.late_opens ?? []).map((l) => `${l.date} ${l.open}`)));
+	for (const e of codeLate) if (!srcLate.has(e)) bad.push(`${mic} late open ${e}: in the code, no source entry`);
+	for (const e of srcLate) if (!codeLate.has(e)) bad.push(`${mic} late open ${e}: source entry, not in the code`);
+	const codeUnc = new Set((c.hoursUnconfirmed ?? []).map((u) => u.date));
+	const srcUnc = new Set(Object.values(s.years).flatMap((y) => (y.hours_unconfirmed ?? []).map((u) => u.date)));
+	for (const e of codeUnc) if (!srcUnc.has(e)) bad.push(`${mic} hours not confirmed ${e}: in the code, no source entry`);
+	for (const e of srcUnc) if (!codeUnc.has(e)) bad.push(`${mic} hours not confirmed ${e}: source entry, not in the code`);
 	return bad;
 }
 
@@ -99,6 +108,14 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 		expect(disagreements('XCBT', cbtLess, VENUES.XCBT)).toEqual(['XCBT special session 2026-12-24 00:00-12:15: source entry, not in the code']);
 		const cbtMoved = { ...cbt, specialSessions: cbt.specialSessions!.map((x) => x.date === '2026-12-24' ? { ...x, windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] } : x) };
 		expect(disagreements('XCBT', cbtMoved, VENUES.XCBT)).toEqual(['XCBT special session 2026-12-24 00:00-16:00: in the code, no source entry', 'XCBT special session 2026-12-24 00:00-12:15: source entry, not in the code']);
+		// L-19: and when a late open is removed or moved, or a not-confirmed date is dropped.
+		const bsp = scheduleConfigFor('XBSP')!;
+		const bspLess = { ...bsp, lateOpens: bsp.lateOpens!.filter((l) => l.date !== '2027-02-10') };
+		expect(disagreements('XBSP', bspLess, VENUES.XBSP)).toEqual(['XBSP late open 2027-02-10 13:00: source entry, not in the code']);
+		const bspMoved = { ...bsp, lateOpens: bsp.lateOpens!.map((l) => l.date === '2027-02-10' ? { ...l, openHour: 12 } : l) };
+		expect(disagreements('XBSP', bspMoved, VENUES.XBSP)).toEqual(['XBSP late open 2027-02-10 12:00: in the code, no source entry', 'XBSP late open 2027-02-10 13:00: source entry, not in the code']);
+		const krx = scheduleConfigFor('XKRX')!;
+		expect(disagreements('XKRX', { ...krx, hoursUnconfirmed: [] }, VENUES.XKRX)).toEqual(['XKRX hours not confirmed 2027-01-04: source entry, not in the code']);
 	});
 
 	it('every entry carries its source: a confidence class and a check reference; a sourced entry has a publisher, a URL or the note that the check did not record one, and the date read', () => {
@@ -121,6 +138,8 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 					if (h.second_source) look(`${mic} ${y} ${h.date} (second source)`, h.second_source);
 				}
 				for (const e of yd.early_closes) look(`${mic} ${y} early ${e.date}`, e.source);
+				for (const l of yd.late_opens ?? []) look(`${mic} ${y} late open ${l.date}`, l.source);
+				for (const u of yd.hours_unconfirmed ?? []) look(`${mic} ${y} hours not confirmed ${u.date}`, u.source);
 			}
 		}
 		expect(bad).toEqual([]);
@@ -137,14 +156,33 @@ describe('B-498: MARKET_CONFIGS agrees with data/calendar-sources.json, in both 
 		expect(bad).toEqual([]);
 	});
 
+	it('L-19: late opens and not-confirmed dates sit only on venues that are not overnight or always open, never on a holiday, and a late open is after the normal open and before the close', () => {
+		const bad: string[] = [];
+		for (const mic of scheduleMics()) {
+			const c = scheduleConfigFor(mic)!;
+			const all = [...(c.lateOpens ?? []).map((l) => l.date), ...(c.hoursUnconfirmed ?? []).map((u) => u.date)];
+			if (all.length && (c.overnightSession || c.alwaysOpen)) bad.push(`${mic}: late open or not-confirmed date on an overnight or always-open venue`);
+			for (const d of all) if ((c.holidays[d.slice(0, 4)] ?? []).includes(d)) bad.push(`${mic} ${d}: also a holiday`);
+			for (const l of c.lateOpens ?? []) {
+				const o = l.openHour * 60 + l.openMinute;
+				const half = (c.halfDays ?? []).find((h) => h.date === l.date);
+				const close = half ? half.closeHour * 60 + half.closeMinute : c.closeHour * 60 + c.closeMinute;
+				if (o <= c.openHour * 60 + c.openMinute || o >= close) bad.push(`${mic} ${l.date}: late open ${hm(l.openHour, l.openMinute)} not inside the normal session`);
+			}
+			if (new Set(all).size !== all.length) bad.push(`${mic}: a date is both a late open and not confirmed, or listed twice`);
+		}
+		expect(bad).toEqual([]);
+	});
+
 	it('no holiday is listed on a venue\'s own weekend day (ruling R7), and each stated weekday is right', () => {
 		const bad: string[] = [];
 		for (const mic of scheduleMics()) {
 			const c = scheduleConfigFor(mic)!;
 			const rest = c.weekends ?? ['Sat', 'Sun'];
 			for (const list of Object.values(c.holidays)) for (const d of list) if (rest.includes(dow(d))) bad.push(`${mic} ${d} is a ${dow(d)}`);
-			for (const yd of Object.values(VENUES[mic].years)) for (const h of [...yd.holidays, ...yd.early_closes, ...(yd.special_sessions ?? [])]) if (h.weekday !== dow(h.date)) bad.push(`${mic} ${h.date} stated ${h.weekday}`);
+			for (const yd of Object.values(VENUES[mic].years)) for (const h of [...yd.holidays, ...yd.early_closes, ...(yd.special_sessions ?? []), ...(yd.late_opens ?? []), ...(yd.hours_unconfirmed ?? [])]) if (h.weekday !== dow(h.date)) bad.push(`${mic} ${h.date} stated ${h.weekday}`);
 			for (const x of c.specialSessions ?? []) if (rest.includes(dow(x.date))) bad.push(`${mic} special session ${x.date} is a ${dow(x.date)}`);
+			for (const x of [...(c.lateOpens ?? []), ...(c.hoursUnconfirmed ?? []), ...(c.halfDays ?? [])]) if (rest.includes(dow(x.date))) bad.push(`${mic} ${x.date} (changed hours) is a ${dow(x.date)}`);
 		}
 		expect(bad).toEqual([]);
 	});
@@ -204,7 +242,7 @@ const named: [string, string, string, string][] = [
 	['XNSE', '2027-01-16T05:30:00Z', 'CLOSED', 'Sat 16 Jan 2027 11:00 IST, its weekend (R5, unchanged)'],
 	['XBOM', '2027-01-13T05:30:00Z', 'UNKNOWN', 'Wed 13 Jan 2027 11:00 IST (R5)'],
 	['XBOM', '2027-01-16T05:30:00Z', 'CLOSED', 'Sat 16 Jan 2027, its weekend (R5, unchanged)'],
-	['XSAU', '2027-01-10T08:00:00Z', 'UNKNOWN', 'Sun 10 Jan 2027 11:00 AST, a Tadawul weekday (R5)'],
+	['XSAU', '2027-01-10T08:00:00Z', 'OPEN', 'Sun 10 Jan 2027 11:00 AST, a trading day on the Saudi Exchange Holiday Calendar (L-19; was UNKNOWN under R5)'],
 	['XSAU', '2027-01-15T08:00:00Z', 'CLOSED', 'Fri 15 Jan 2027, its weekend (R5, unchanged)'],
 	['XDFM', '2027-01-11T07:00:00Z', 'UNKNOWN', 'Mon 11 Jan 2027 11:00 GST (R5)'],
 	['XDFM', '2027-01-10T07:00:00Z', 'CLOSED', 'Sun 10 Jan 2027, its weekend (R5)'],

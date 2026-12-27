@@ -9,6 +9,11 @@
 			"what": "L-19: the 2027 calendars published after the checks of 2026-11-21, read whole by a Claude Code cloud session in its own browser (PDFs by page screenshots, HTML by accessibility snapshot); no date taken from a third-party site",
 			"read_date": "2026-12-27",
 			"code_checked": "src/index.ts at 972fffb16306924b7740f0b718fe77a009341744"
+		},
+		"l19_late_open": {
+			"what": "L-19 late-open extension: per-date late opens and not-confirmed hours in the engine; KRX year-end holidays and first trading day, B3 Ash Wednesday, NZX abbreviated days and the Saudi Exchange 2027 calendar, read by a Claude Code cloud session on 2026-12-27 in its own browser, and (Saudi Exchange, BSE, DFM, KRX Korean site) read only in the user's own Chrome; no date or time taken from a third-party site",
+			"read_date": "2026-12-27",
+			"code_checked": "src/index.ts at 831e72af9220c90d9963181f32b8453986be2632"
 		}
 	},
 	"confidence_classes": {
@@ -5225,27 +5230,27 @@
 				"Sun"
 			],
 			"weekends_source": {
-				"publisher": "Korea Astronomy and Space Science Institute (KASI; the page says it is not the official publication)",
-				"url": "https://astro.kasi.re.kr/kor/life/post/calendarData?search_year=2026",
-				"page_date": "자료생성(V1.0a): 2024년 7월 25일",
-				"date_read": "2026-11-21",
-				"how_read": "raw",
-				"quote": null,
-				"confidence": "CHECKED, NO WORDS QUOTED",
-				"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 15"
+				"publisher": "Korea Exchange (KRX), \"Basic Facts about Trading System\" (KOSPI Market, Trading), global.krx.co.kr",
+				"url": "https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201.jsp",
+				"page_date": "no date on page",
+				"date_read": "2026-12-27",
+				"how_read": "HTML in a browser (accessibility snapshot), read whole",
+				"quote": "\"Trading days in KRX KOSPI markets are from Monday through Friday\"; holidays include \"Saturdays\"",
+				"confidence": "OFFICIAL PAGE READ",
+				"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 			},
 			"session": {
 				"open": "09:00",
 				"close": "15:30",
 				"source": {
-					"publisher": "Korea Astronomy and Space Science Institute (KASI; the page says it is not the official publication)",
-					"url": "https://astro.kasi.re.kr/kor/life/post/calendarData?search_year=2026",
-					"page_date": "자료생성(V1.0a): 2024년 7월 25일",
-					"date_read": "2026-11-21",
-					"how_read": "raw",
-					"quote": null,
-					"confidence": "CHECKED, NO WORDS QUOTED (per-date shifts on 2 Jan and 19 Nov 2026 are open items)",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 15"
+					"publisher": "Korea Exchange (KRX), \"Basic Facts about Trading System\" (KOSPI Market, Trading), global.krx.co.kr",
+					"url": "https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201.jsp",
+					"page_date": "no date on page",
+					"date_read": "2026-12-27",
+					"how_read": "HTML in a browser (accessibility snapshot), read whole",
+					"quote": "Trading Hours table: \"Regular Session 09:00~15:30\" (quotation receiving 08:30~15:30)",
+					"confidence": "OFFICIAL PAGE READ",
+					"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 				}
 			},
 			"lunch_break": null,
@@ -5275,6 +5280,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-01-01 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5290,6 +5305,16 @@
 								"quote": "\"설날 2월16일~ 2월18일 (월,화,수)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI); CONFIRMED BY SECOND CHECK (indirect, Newsis 2026-02-19)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 28; CALCHECK2_2026-11-21_second-check.md line 68"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-02-16 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5305,6 +5330,16 @@
 								"quote": "\"설날 2월16일~ 2월18일 (월,화,수)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI); CONFIRMED BY SECOND CHECK (indirect)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 28; CALCHECK2_2026-11-21_second-check.md line 68"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-02-17 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5320,6 +5355,16 @@
 								"quote": "\"설날 2월16일~ 2월18일 (월,화,수)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI); CONFIRMED BY SECOND CHECK (indirect)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 28; CALCHECK2_2026-11-21_second-check.md line 68"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-02-18 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5335,6 +5380,16 @@
 								"quote": "\"대체공휴일(3.1절) 3월 2일 (월)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI; the page says it is not the official publication)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 29"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-03-02 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5350,6 +5405,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-05-01 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5365,6 +5430,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-05-05 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5380,6 +5455,16 @@
 								"quote": "\"대체공휴일(부처님오신날) 5월 25일 (월)\"; Wikitree: \"국내 주식시장도 25일 휴장한다.\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI); CONFIRMED BY SECOND CHECK",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 31; CALCHECK2_2026-11-21_second-check.md line 70"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-05-25 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5395,6 +5480,16 @@
 								"quote": "KASI: \"전국동시지방선거 6월 3일 (수)\"; Asia Economy: \"The securities, derivatives, and general commodities markets will be closed on June 3, 2026, the day of the local elections\"; Bizwatch: \"한국거래소는 오는 6월 3일 지방선거일과 7월 17일 제헌절에 각각 증권·파생·일반상품시장을 휴장한다고 20일 밝혔다.\"",
 								"confidence": "TWO SOURCES; CONFIRMED BY SECOND CHECK",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 32; CALCHECK2_2026-11-21_second-check.md line 71"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-06-03 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5410,6 +5505,16 @@
 								"quote": "KASI: \"제헌절 * * 7월 17일 (금)\"; Asia Economy: \"...and July 17, 2026, Constitution Day.\"; Vegannews: \"한국거래소는 7월 17일 제헌절에 증권시장과 파생상품시장, 석유·금 등 일반상품시장이 휴장한다고 밝혔다.\"",
 								"confidence": "TWO SOURCES; CONFIRMED BY SECOND CHECK",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 33; CALCHECK2_2026-11-21_second-check.md line 71"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-07-17 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5425,6 +5530,16 @@
 								"quote": "\"대체공휴일(광복절) 8월 17일 (월)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI; the page says it is not the official publication)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 34"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-08-17 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5440,6 +5555,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-09-24 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5455,6 +5580,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-09-25 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5470,6 +5605,16 @@
 								"quote": "\"대체공휴일(개천절) 10월 5일 (월)\"",
 								"confidence": "OFFICIAL NOTICE READ (KASI; the page says it is not the official publication)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 35"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-10-05 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5485,6 +5630,16 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-10-09 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5500,6 +5655,31 @@
 								"quote": "not quoted row by row; the check says: 2026: 24 dates compared; only the rows at lines 26-37 differ",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 345"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2026 table lists 2026-12-25 (all 17 rows of the 2026 table agree with this list, plus 2026-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2026-12-31",
+							"weekday": "Thu",
+							"name": "End of Year Holiday",
+							"source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2026 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "row \"2026-12-31 Thursday End of Year Holiday\"; KRX home page banner (global.krx.co.kr, read 2026-12-27): \"KRX markets will be closed on December 31, 2026.\"; KRX \"Holiday Rules\" (https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201.jsp, read 2026-12-27): no trading on \"December 31st (when it's a holiday or a Saturday, one previous business day closest to the December 31st)\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						}
 					],
@@ -5520,6 +5700,16 @@
 								"quote": "not quoted row by row; the check says: XKRX 2027 matches on the dates KASI lists: 01-01, 03-01, 05-03 (\"대체공휴일(노동절) 5월 3일 (월)\"), 05-05, 10-04",
 								"confidence": "COMPARED, NO DISCREPANCY (KASI PRELIMINARY; ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 55"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-01-01 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5535,6 +5725,16 @@
 								"quote": "\"설날 2월 6일~ 2월 8일 (토,일,월)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 43; CALCHECK_2026-11-21_our-calendars.md line 44"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-02-08 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5550,6 +5750,16 @@
 								"quote": "\"대체공휴일(설날) 2월 9일 (화)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 43; CALCHECK_2026-11-21_our-calendars.md line 44"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-02-09 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5565,6 +5775,16 @@
 								"quote": "not quoted row by row; the check says: XKRX 2027 matches on the dates KASI lists: 01-01, 03-01, 05-03 (\"대체공휴일(노동절) 5월 3일 (월)\"), 05-05, 10-04",
 								"confidence": "COMPARED, NO DISCREPANCY (KASI PRELIMINARY; ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 55"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-03-01 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5580,6 +5800,16 @@
 								"quote": "not quoted row by row; the check says: XKRX 2027 matches on the dates KASI lists: 01-01, 03-01, 05-03 (\"대체공휴일(노동절) 5월 3일 (월)\"), 05-05, 10-04",
 								"confidence": "COMPARED, NO DISCREPANCY (KASI PRELIMINARY; ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 55"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-05-03 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5595,6 +5825,16 @@
 								"quote": "not quoted row by row; the check says: XKRX 2027 matches on the dates KASI lists: 01-01, 03-01, 05-03 (\"대체공휴일(노동절) 5월 3일 (월)\"), 05-05, 10-04",
 								"confidence": "COMPARED, NO DISCREPANCY (KASI PRELIMINARY; ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 55"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-05-05 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5610,6 +5850,16 @@
 								"quote": "\"부처님오신날 5월 13일 (목)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 45; CALCHECK_2026-11-21_our-calendars.md line 46"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-05-13 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5625,6 +5875,16 @@
 								"quote": "\"제헌절 * 7월 17일 (토)\", \"대체공휴일(제헌절) 7월 19일 (월)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 47"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-07-19 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5640,6 +5900,16 @@
 								"quote": "\"대체공휴일(광복절) 8월 16일 (월)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 48"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-08-16 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5655,6 +5925,16 @@
 								"quote": "\"추석 9월14일~ 9월16일 (화,수,목)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 49"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-09-14 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5670,6 +5950,16 @@
 								"quote": "\"추석 9월14일~ 9월16일 (화,수,목)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 49"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-09-15 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5685,6 +5975,16 @@
 								"quote": "\"추석 9월14일~ 9월16일 (화,수,목)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 49"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-09-16 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5700,6 +6000,16 @@
 								"quote": "not quoted row by row; the check says: XKRX 2027 matches on the dates KASI lists: 01-01, 03-01, 05-03 (\"대체공휴일(노동절) 5월 3일 (월)\"), 05-05, 10-04",
 								"confidence": "COMPARED, NO DISCREPANCY (KASI PRELIMINARY; ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 55"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-10-04 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5715,6 +6025,16 @@
 								"quote": "\"대체공휴일(한글날) 10월 11일 (월)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 51"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-10-11 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -5730,11 +6050,53 @@
 								"quote": "\"대체공휴일(기독탄신일) 12월 27일 (월)\"",
 								"confidence": "ONE SOURCE ONLY, PRELIMINARY (applied by ruling R6)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 52"
+							},
+							"second_source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "the 2027 table lists 2027-12-27 (all 16 rows of the 2027 table agree with this list, plus 2027-12-31 \"End of Year Holiday\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-12-31",
+							"weekday": "Fri",
+							"name": "End of Year Holiday",
+							"source": {
+								"publisher": "Korea Exchange (KRX), \"[01023] Market Closing(Holiday)\" table, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML table in a browser (accessibility snapshot), year 2027 selected and read whole; the KRX Korean site (www.krx.co.kr) refuses this session (HTTP 403)",
+								"quote": "row \"2027-12-31 Friday End of Year Holiday\"; KRX \"Holiday Rules\" (https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201.jsp, read 2026-12-27): no trading on \"December 31st (when it's a holiday or a Saturday, one previous business day closest to the December 31st)\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						}
 					],
 					"early_closes": [],
-					"note": "PRELIMINARY: KASI says \"2년 후의 달력자료로 우주항공청을 통해 월력요항이 공식발표되기 전의 자료입니다\" (C1 line 39); KRX's own 2027 notice was not found on any page read on 2026-11-21 (ruling R6). 31 Dec 2027 is not listed (expected year-end closure, not announced)."
+					"note": "PRELIMINARY: KASI says \"2년 후의 달력자료로 우주항공청을 통해 월력요항이 공식발표되기 전의 자료입니다\" (C1 line 39); KRX's own 2027 notice was not found on any page read on 2026-11-21 (ruling R6). 31 Dec 2027 is not listed (expected year-end closure, not announced).",
+					"hours_unconfirmed": [
+						{
+							"date": "2027-01-04",
+							"weekday": "Mon",
+							"name": "First trading day of 2027: trading hours temporarily adjusted, new hours not read",
+							"source": {
+								"publisher": "Korea Exchange (KRX), home page notice banner, global.krx.co.kr",
+								"url": "https://global.krx.co.kr/main/main.jsp",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML in a browser (accessibility snapshot) and the fetch tool (banner alt text); the notice's attached file, which gives the hours, downloads instead of opening and could not be read here; the KRX Korean site (www.krx.co.kr, KRX press releases) refuses this session and the user's own Chrome (HTTP 403, Access Denied)",
+								"quote": "\"Please be informed of the 2026 year-end market schedule and temporary adjustments to trading hours on the first trading day of 2027 (January 4). KRX markets will be closed on December 31, 2026. For more information, please refer to the attached file.\"",
+								"confidence": "OFFICIAL PAGE READ (date and the fact of a change); HOURS NOT READ, so UNKNOWN that day",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -6345,7 +6707,25 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"late_opens": [
+						{
+							"date": "2026-02-18",
+							"weekday": "Wed",
+							"open": "13:00",
+							"name": "Quarta-feira de Cinzas (Ash Wednesday)",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2026\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2026 panel's February table read whole in a browser (accessibility snapshot); January and December 2026 also re-read",
+								"quote": "Fevereiro, row \"18 Quarta-feira de Cinzas - Horário especial de negociação\": Listado B3: \"A negociação e o registro terão início às 13h.\" (no change to the close; \"A correção de operações será até às 19h.\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					]
 				},
 				"2027": {
 					"holidays": [
@@ -6530,7 +6910,25 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"late_opens": [
+						{
+							"date": "2027-02-10",
+							"weekday": "Wed",
+							"open": "13:00",
+							"name": "Quarta-feira de Cinzas (Ash Wednesday)",
+							"source": {
+								"publisher": "B3 (\"Calendário do mercado 2027\", holidays page, Portuguese edition)",
+								"url": "https://www.b3.com.br/pt_br/solucoes/plataformas/puma-trading-system/para-participantes-e-traders/calendario-de-negociacao/feriados/",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "HTML, the 2027 panel's February table read whole in a browser (accessibility snapshot); January and December 2027 also re-read",
+								"quote": "Fevereiro, row \"10 Quarta-feira de Cinzas - Horário especial de negociação\": Listado B3: \"A negociação e o registro terão início às 13h.\" (no change to the close; \"A correção de operações será até às 19h.\")",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -7571,7 +7969,7 @@
 						{
 							"date": "2026-02-22",
 							"weekday": "Sun",
-							"name": "Saudi Founding Day (not verified)",
+							"name": "Saudi Founding Day (confirmed L-19: Saudi Exchange Holiday Calendar)",
 							"source": {
 								"publisher": null,
 								"url": null,
@@ -7581,6 +7979,16 @@
 								"quote": null,
 								"confidence": "NOT CHECKED",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 174; \"Not verified: 2026-02-22 Founding Day (a Sunday trading day; search shows Tadawul announced a Founding Day holiday on 9 Feb 2026 but the article could not be fetched)\"; kept as it was"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"22/02/2026 Founding Day of Saudi Arabia is on 22/02/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7596,6 +8004,16 @@
 								"quote": "\"Trading will discontinue at the end of Monday, 16 March 2026 (27th of Ramadan 1447).\" \"Trading will resume after the holiday on Tuesday, 24 March 2026\"",
 								"confidence": "OFFICIAL NOTICE READ (summary)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 169"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/03/2026 - 17/03/2026 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 16/03/2026.Trading will resume after the holiday on 24/03/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7611,6 +8029,16 @@
 								"quote": "\"Trading will discontinue at the end of Monday, 16 March 2026 (27th of Ramadan 1447).\" \"Trading will resume after the holiday on Tuesday, 24 March 2026\"",
 								"confidence": "OFFICIAL NOTICE READ (summary)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 169"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/03/2026 - 17/03/2026 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 16/03/2026.Trading will resume after the holiday on 24/03/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7626,6 +8054,16 @@
 								"quote": "\"Trading will discontinue at the end of Monday, 16 March 2026 (27th of Ramadan 1447).\" \"Trading will resume after the holiday on Tuesday, 24 March 2026\"",
 								"confidence": "OFFICIAL NOTICE READ (summary)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 169"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/03/2026 - 17/03/2026 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 16/03/2026.Trading will resume after the holiday on 24/03/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7641,6 +8079,16 @@
 								"quote": "\"Trading will discontinue at the end of Monday, 16 March 2026 (27th of Ramadan 1447).\" \"Trading will resume after the holiday on Tuesday, 24 March 2026\"",
 								"confidence": "OFFICIAL NOTICE READ (summary)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 169"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/03/2026 - 17/03/2026 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 16/03/2026.Trading will resume after the holiday on 24/03/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7656,6 +8104,16 @@
 								"quote": "\"Trading will discontinue at the end of Monday, 16 March 2026 (27th of Ramadan 1447).\" \"Trading will resume after the holiday on Tuesday, 24 March 2026\"",
 								"confidence": "OFFICIAL NOTICE READ (summary)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 169"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/03/2026 - 17/03/2026 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 16/03/2026.Trading will resume after the holiday on 24/03/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7671,6 +8129,16 @@
 								"quote": "Mubasher: holiday starts \"Sunday, 24 May 2026\", \"trading activities will resume after the holiday on Sunday, 31 May 2026\"; Argaam: \"Trading will end at the close of Thursday, May 21.\" \"Trading will resume on Sunday, May 31.\"",
 								"confidence": "TWO SECONDARY SOURCES (summaries)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 171"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"28/05/2026 - 24/05/2026 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 21/05/2026. Trading will resume after the holiday on 31/05/2026. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7686,6 +8154,16 @@
 								"quote": "Mubasher: holiday starts \"Sunday, 24 May 2026\", \"trading activities will resume after the holiday on Sunday, 31 May 2026\"; Argaam: \"Trading will end at the close of Thursday, May 21.\" \"Trading will resume on Sunday, May 31.\"",
 								"confidence": "TWO SECONDARY SOURCES (summaries)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 171"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"28/05/2026 - 24/05/2026 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 21/05/2026. Trading will resume after the holiday on 31/05/2026. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7701,6 +8179,16 @@
 								"quote": "Mubasher: holiday starts \"Sunday, 24 May 2026\", \"trading activities will resume after the holiday on Sunday, 31 May 2026\"; Argaam: \"Trading will end at the close of Thursday, May 21.\" \"Trading will resume on Sunday, May 31.\"",
 								"confidence": "TWO SECONDARY SOURCES (summaries)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 171"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"28/05/2026 - 24/05/2026 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 21/05/2026. Trading will resume after the holiday on 31/05/2026. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7716,6 +8204,16 @@
 								"quote": "Mubasher: holiday starts \"Sunday, 24 May 2026\", \"trading activities will resume after the holiday on Sunday, 31 May 2026\"; Argaam: \"Trading will end at the close of Thursday, May 21.\" \"Trading will resume on Sunday, May 31.\"",
 								"confidence": "TWO SECONDARY SOURCES (summaries)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 171"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"28/05/2026 - 24/05/2026 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 21/05/2026. Trading will resume after the holiday on 31/05/2026. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7731,6 +8229,16 @@
 								"quote": "Mubasher: holiday starts \"Sunday, 24 May 2026\", \"trading activities will resume after the holiday on Sunday, 31 May 2026\"; Argaam: \"Trading will end at the close of Thursday, May 21.\" \"Trading will resume on Sunday, May 31.\"",
 								"confidence": "TWO SECONDARY SOURCES (summaries)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 171"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"28/05/2026 - 24/05/2026 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 21/05/2026. Trading will resume after the holiday on 31/05/2026. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -7746,18 +8254,205 @@
 								"quote": "\"the Saudi National Day holiday will be on Wednesday, 23 September 2026\"",
 								"confidence": "OFFICIAL NOTICE READ",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 174"
+							},
+							"second_source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/09/2026 - 23/09/2026 National Day of Saudi Arabia is on 23/09/2026.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						}
 					],
 					"early_closes": []
-				}
-			},
-			"years_without_list": {
+				},
 				"2027": {
-					"reason": "ruling R5: no Tadawul 2027 calendar found on any page read on 2026-11-21",
-					"quote": "\"2027: not yet published on any page read.\"",
-					"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 174",
-					"recheck_2026_12_27": "Rechecked 2026-12-27 (L-19): the Saudi Exchange holiday-calendar page (https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en) answered \"Access Denied\" (HTTP 403) to this session's browser and the fetch tool failed at the site; no official 2027 calendar was read."
+					"holidays": [
+						{
+							"date": "2027-02-22",
+							"weekday": "Mon",
+							"name": "Founding Day of Saudi Arabia",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"22/02/2027 - 22/02/2027 Founding Day of Saudi Arabia is on 22/02/2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-03-07",
+							"weekday": "Sun",
+							"name": "Eid Al Fiter Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"11/03/2027 - 07/03/2027 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 04/03/2027. Trading will resume after the holiday on 14/03/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-03-08",
+							"weekday": "Mon",
+							"name": "Eid Al Fiter Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"11/03/2027 - 07/03/2027 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 04/03/2027. Trading will resume after the holiday on 14/03/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-03-09",
+							"weekday": "Tue",
+							"name": "Eid Al Fiter Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"11/03/2027 - 07/03/2027 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 04/03/2027. Trading will resume after the holiday on 14/03/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-03-10",
+							"weekday": "Wed",
+							"name": "Eid Al Fiter Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"11/03/2027 - 07/03/2027 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 04/03/2027. Trading will resume after the holiday on 14/03/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-03-11",
+							"weekday": "Thu",
+							"name": "Eid Al Fiter Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"11/03/2027 - 07/03/2027 Eid Al Fiter Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 04/03/2027. Trading will resume after the holiday on 14/03/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-05-16",
+							"weekday": "Sun",
+							"name": "Eid Al Adha Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"20/05/2027 - 16/05/2027 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 13/05/2027. Trading will resume after the holiday on 23/05/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-05-17",
+							"weekday": "Mon",
+							"name": "Eid Al Adha Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"20/05/2027 - 16/05/2027 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 13/05/2027. Trading will resume after the holiday on 23/05/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-05-18",
+							"weekday": "Tue",
+							"name": "Eid Al Adha Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"20/05/2027 - 16/05/2027 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 13/05/2027. Trading will resume after the holiday on 23/05/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-05-19",
+							"weekday": "Wed",
+							"name": "Eid Al Adha Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"20/05/2027 - 16/05/2027 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 13/05/2027. Trading will resume after the holiday on 23/05/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-05-20",
+							"weekday": "Thu",
+							"name": "Eid Al Adha Holiday",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"20/05/2027 - 16/05/2027 Eid Al Adha Holiday for the Saudi Exchange Trading will discontinue at the end of trading day 13/05/2027. Trading will resume after the holiday on 23/05/2027. * According to the UMM AL-QURA calendar\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-09-23",
+							"weekday": "Thu",
+							"name": "National Day of Saudi Arabia",
+							"source": {
+								"publisher": "Saudi Exchange (Tadawul), \"Saudi Exchange Holiday Calendar\"",
+								"url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/about-saudi-exchange/exchange-media-centre/saudi-exchange-holiday-calendar?locale=en",
+								"page_date": "no date on page (lists 2020 to 2029)",
+								"date_read": "2026-12-27",
+								"how_read": "HTML text, read whole, in the user's own Chrome (read only; this session's browser and the fetch tool are refused by the site, HTTP 403)",
+								"quote": "\"23/09/2027 - 23/09/2027 National Day of Saudi Arabia is on 23/09/2027.\"",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					],
+					"early_closes": []
 				}
 			}
 		},
@@ -8256,7 +8951,40 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [
+						{
+							"date": "2026-12-24",
+							"weekday": "Thu",
+							"close": "13:30",
+							"name": "Business Day Prior to Christmas Day (abbreviated trading)",
+							"source": {
+								"publisher": "NZX (announcement 484967 \"Registry Office Hours - December 2026\", memo of 3 December 2026, NZXO feed on nzx.com; the memo does not name its author) and NZX Product Operations memo \"NZX Market Holidays - 2026/2028\" (announcement 484808, 1 December 2026)",
+								"url": "https://www.nzx.com/announcements/484967",
+								"page_date": "3 December 2026 (484967); 1 December 2026 (484808)",
+								"date_read": "2026-12-27",
+								"how_read": "484967: HTML in a browser (accessibility snapshot), read whole; 484808: its two-page PDF attachment (https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf) read whole by screenshot; the trading-hours page both point to (nzx.com/investing/nzx-trading-hours) answers 404",
+								"quote": "484967: \"NZX markets will operate abbreviated hours on Thursday, 24 December and Thursday, 31 December, closing at 1.30pm.\" 484808: \"Business Day Prior to Christmas Day | Thursday, 24 December 2026\" \"Abbreviated Trading\"",
+								"confidence": "OFFICIAL NOTICE READ (date: NZX Product Operations; close time: NZX announcement on nzx.com, author not named)",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2026-12-31",
+							"weekday": "Thu",
+							"close": "13:30",
+							"name": "Business Day Prior to New Year's Day (abbreviated trading)",
+							"source": {
+								"publisher": "NZX (announcement 484967 \"Registry Office Hours - December 2026\", memo of 3 December 2026, NZXO feed on nzx.com; the memo does not name its author) and NZX Product Operations memo \"NZX Market Holidays - 2026/2028\" (announcement 484808, 1 December 2026)",
+								"url": "https://www.nzx.com/announcements/484967",
+								"page_date": "3 December 2026 (484967); 1 December 2026 (484808)",
+								"date_read": "2026-12-27",
+								"how_read": "484967: HTML in a browser (accessibility snapshot), read whole; 484808: its two-page PDF attachment (https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf) read whole by screenshot; the trading-hours page both point to (nzx.com/investing/nzx-trading-hours) answers 404",
+								"quote": "484967: \"NZX markets will operate abbreviated hours on Thursday, 24 December and Thursday, 31 December, closing at 1.30pm.\" 484808: \"Business Day Prior to New Year's Day | Thursday, 31 December 2026\" \"Abbreviated Trading\"",
+								"confidence": "OFFICIAL NOTICE READ (date: NZX Product Operations; close time: NZX announcement on nzx.com, author not named)",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					]
 				},
 				"2027": {
 					"holidays": [
@@ -8273,6 +9001,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-01-01 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8288,6 +9026,16 @@
 								"quote": "\"Day after New Year's Day 2 January Saturday 2 January or Monday 4 January\"; NZX memo: \"Closed\"",
 								"confidence": "OFFICIAL NOTICE READ (government); CONFIRMED BY SECOND CHECK (NZX memo)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 315; CALCHECK2_2026-11-21_second-check.md line 100"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-01-04 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8303,6 +9051,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-02-08 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8318,6 +9076,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-03-26 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8333,6 +9101,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-03-29 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8348,6 +9126,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-04-26 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8363,6 +9151,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-06-07 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8378,6 +9176,16 @@
 								"quote": "not quoted row by row; the check says: \"1113 (XNZE 2027 Matariki, correct per government list)\"",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 418"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-06-25 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8393,6 +9201,16 @@
 								"quote": "not quoted row by row; the check says: XNZE 22 dates compared, 7 discrepancies (the rows at lines 311-317)",
 								"confidence": "COMPARED, NO DISCREPANCY",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 352"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-10-25 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8408,6 +9226,16 @@
 								"quote": "\"Christmas Day 25 December Saturday 25 December or Monday 27 December\"",
 								"confidence": "OFFICIAL NOTICE READ (government; NZX page not readable)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 316"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-12-27 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						},
 						{
@@ -8423,10 +9251,52 @@
 								"quote": "\"Boxing Day 26 December Sunday 26 December or Tuesday 28 December\"",
 								"confidence": "OFFICIAL NOTICE READ (government; NZX page not readable)",
 								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 317"
+							},
+							"second_source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "the memo's table marks 2027-12-28 \"Closed\" (all eleven 2027 \"Closed\" rows agree with this list)",
+								"confidence": "OFFICIAL NOTICE READ",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"hours_unconfirmed": [
+						{
+							"date": "2027-12-24",
+							"weekday": "Fri",
+							"name": "Business Day Prior to Christmas Day: abbreviated trading, time not published",
+							"source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Business Day Prior to Christmas Day | Friday, 24 December 2027 | Abbreviated Trading\" (no time; NZX's 2026 time, 13:30, is not applied to 2027)",
+								"confidence": "OFFICIAL NOTICE READ (date); TIME NOT PUBLISHED, so UNKNOWN that day",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						},
+						{
+							"date": "2027-12-31",
+							"weekday": "Fri",
+							"name": "Business Day Prior to New Year's Day: abbreviated trading, time not published",
+							"source": {
+								"publisher": "NZX Product Operations, memo \"NZX Market Holidays - 2026/2028\" (NZX announcement 484808)",
+								"url": "https://api.nzx.com/public/announcement/484808/attachment/482895/484808-482895.pdf",
+								"page_date": "Tuesday, 1 December 2026",
+								"date_read": "2026-12-27",
+								"how_read": "PDF, two pages, read whole by screenshot in a browser (raw download refused by this session's network)",
+								"quote": "\"Business Day Prior to New Year's Day | Friday, 31 December 2027 | Abbreviated Trading\" (no time)",
+								"confidence": "OFFICIAL NOTICE READ (date); TIME NOT PUBLISHED, so UNKNOWN that day",
+								"check_ref": "L-19 late-open read of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, appendix)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -10533,25 +11403,28 @@
 	},
 	"open_items": [
 		"XCBT, XNYM: no early-close time or holiday change applied. The first check's CME times (12:05 CT, 12:00 CT, 12:30 CT) are Trading at Settlement cut-offs, not market closes (second check, claim 3); the CME Globex holiday-hours table could not be read. CME's settlement documents show abbreviated days on 27 Nov (CBOT grains, rates, equity) and 24 Dec 2026 (all groups). Good Friday and Juneteenth 2026/2027 treatment unresolved (first check line 285). Engine edges flagged by the second check (A4): Thu 26 Nov evening reopen reads CLOSED (the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so all of Fri 27 Nov too); Thu 24 and 31 Dec from 17:00 CT read OPEN. None of this is changed here.",
-		"XKRX 31 Dec 2026: not listed. KRX had not announced its 2026 year-end closure on any page read (expected from practice in 2024 and 2025, announced 17 and 18 Dec). Also 31 Dec 2027 not listed.",
+		"XKRX 31 Dec 2026: not listed. KRX had not announced its 2026 year-end closure on any page read (expected from practice in 2024 and 2025, announced 17 and 18 Dec). Also 31 Dec 2027 not listed. L-19 (2026-12-27): resolved. KRX's own holiday table lists 2026-12-31 and 2027-12-31 as \"End of Year Holiday\"; both are now holidays.",
 		"XDFM Friday 4 Dec 2026 now reads OPEN. Under the old Friday and Saturday weekend it read CLOSED; the weekend correction (ruling R4) is what changed it. The day is unresolved: DFM circular 12/2025 of 29/12/2025 does not list it, while UAE public-sector notices give 2 to 4 Dec. In 2025 DFM announced its National Day closure late, in a separate notice: the record shows a Mondo Visione item dated 26/11/2025 (C2 line 41: holiday from Monday 1 December 2025, trading resuming Wednesday 3 December 2025) and DFM circular 11/2025, dated Nov 28, 2025 on DFM's circulars list; whether these are one notice or two is not established. Someone must read DFM's circulars list (https://www.dfm.ae/the-exchange/regulation/circulars) between 26 Nov and 1 Dec 2026, and patch the data if a notice appears; the same applies to 1, 2 and 3 Dec. On 2026-11-21 the newest circular on that list was 12/2026 (New Tick Size Structure, Sep 04, 2026), with no 2026 National Day circular.",
-		"Days in the rest of 2026, and the first days of 2027, on which the data is known or suspected to read OPEN after a real early close, or on a closure. Each needs the item named. XNZE 24 and 31 Dec 2026: the NZX memo says \"Abbreviated Trading\" but gives no close time, so the data reads OPEN to 16:45. XJSE 24 and 31 Dec 2026: no 2026 JSE notice could be read (only a 2025 note of a 12:00 close), so the data reads OPEN to 17:00. XKRX 31 Dec 2026: the year-end closure is not yet announced (expected about 17 or 18 Dec), so the data reads OPEN. XKRX Mon 4 Jan 2027: the regular session is expected to open at 10:00, as on the first trading day of earlier years; the data reads OPEN from 09:00, and the engine has no field for a one-day change of hours. CME (XCBT, XNYM): the abbreviated session of Thu 24 Dec 2026 has no close time, because the Globex holiday-hours table could not be read, so the data reads OPEN to 16:00 CT; the evenings of Thu 24 and Thu 31 Dec from 17:00 CT to midnight also read OPEN although the next day is a listed holiday. In the other direction, the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so Fri 27 Nov, an abbreviated CME trading day, reads CLOSED all day. All of these need CME's table.",
+		"Days in the rest of 2026, and the first days of 2027, on which the data is known or suspected to read OPEN after a real early close, or on a closure. Each needs the item named. XNZE 24 and 31 Dec 2026: the NZX memo says \"Abbreviated Trading\" but gives no close time, so the data reads OPEN to 16:45. XJSE 24 and 31 Dec 2026: no 2026 JSE notice could be read (only a 2025 note of a 12:00 close), so the data reads OPEN to 17:00. XKRX 31 Dec 2026: the year-end closure is not yet announced (expected about 17 or 18 Dec), so the data reads OPEN. XKRX Mon 4 Jan 2027: the regular session is expected to open at 10:00, as on the first trading day of earlier years; the data reads OPEN from 09:00, and the engine has no field for a one-day change of hours. CME (XCBT, XNYM): the abbreviated session of Thu 24 Dec 2026 has no close time, because the Globex holiday-hours table could not be read, so the data reads OPEN to 16:00 CT; the evenings of Thu 24 and Thu 31 Dec from 17:00 CT to midnight also read OPEN although the next day is a listed holiday. In the other direction, the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so Fri 27 Nov, an abbreviated CME trading day, reads CLOSED all day. All of these need CME's table. L-19 (2026-12-27): XKRX 31 Dec 2026 is now a holiday (KRX table); XNZE 24 and 31 Dec 2026 now close at 13:30 (NZX announcement 484967); XKRX Mon 4 Jan 2027 now answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) because KRX says the hours change that day but the attached file with the hours could not be read. XJSE 24 and 31 Dec 2026 and CME are unchanged.",
 		"The timezone of each venue is not in this file and is not compared by the agreement test (test/b498_calendar_sources.spec.ts). A changed timezone in MARKET_CONFIGS would not be caught.",
 		"Early-close times that no 2026 exchange source read by the checks gives, not applied: XNZE 24 and 31 Dec 2026 (NZX memo says \"Abbreviated Trading\", no time); XJSE 24 and 31 Dec 2026 (only a 2025 Old Mutual note of 12:00); XPAR 14:05 on 24/31 Dec 2026 and 2027 kept as it was and flagged (Euronext says the times are in an end-of-year appendix, not read); XMIL 24 and 31 Dec 2027 kept as full closures (Euronext: half trading day, no time published).",
-		"Per-date session-hour shifts the engine has no field for, not applied: XKRX 2 Jan 2026 (regular session opened 10:00) and 19 Nov 2026 (CSAT day, 10:00 to 16:30); XBSP 18 Feb 2026 (Ash Wednesday, trading from 13:00). Indian Muhurat session on Sunday 8 Nov 2026 (XNSE, XBOM): not modelled. They belong in the 2026 errata, which is not part of this change.",
+		"Per-date session-hour shifts the engine has no field for, not applied: XKRX 2 Jan 2026 (regular session opened 10:00) and 19 Nov 2026 (CSAT day, 10:00 to 16:30); XBSP 18 Feb 2026 (Ash Wednesday, trading from 13:00). Indian Muhurat session on Sunday 8 Nov 2026 (XNSE, XBOM): not modelled. They belong in the 2026 errata, which is not part of this change. L-19 (2026-12-27): XBSP 18 Feb 2026 now opens at 13:00 (late open, B3's 2026 calendar). XKRX 2 Jan 2026 and 19 Nov 2026 and the 8 Nov 2026 Muhurat session remain unmodelled (past).",
 		"XBOM 15 Jan 2026: unresolved (NSE closed for the Maharashtra municipal election; the BSE sources read do not list it). Not listed for XBOM.",
 		"XSES 16 Feb 2026 early close (Syfe only, one source, not confirmed by the second check): not applied. SGX 2027 early closes: not found on any page read; none listed.",
-		"XSAU 22 Feb 2026 Founding Day: kept as it was, NOT CHECKED (first check line 174 could not fetch the Tadawul notice).",
+		"XSAU 22 Feb 2026 Founding Day: kept as it was, NOT CHECKED (first check line 174 could not fetch the Tadawul notice). L-19 (2026-12-27): confirmed by the Saudi Exchange Holiday Calendar (\"22/02/2026 Founding Day of Saudi Arabia is on 22/02/2026.\").",
 		"XLON 2026 dates before 31 Aug (1 Jan, 3 Apr, 6 Apr, 4 May, 25 May): kept unchanged, NOT CHECKED (the LSE page read starts at 31 Aug 2026).",
 		"Hours not checked by either check, carried over unchanged: XBSP, XIST, XJSE, XNZE, XSWX, XMIL, XBOM, XNSE, XSHE, XPAR, XCBT, XNYM. XCBO normal close 16:15 is the index-option close; equity options close 16:00 (noted by both checks, not changed).",
-		"Ruling R5 (as of L-19, 2026-12-27): XNSE, XBSP and XIST now carry their exchanges' own 2027 lists. XBOM, XSAU and XDFM still have no 2027 list (their official pages refused this session; reasons under years_without_list), so the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The earlier text of this item: Ruling R5: no 2027 holiday list for XBOM, XNSE, XSAU, XDFM, XIST, XBSP (no official 2027 calendar found on the pages the two checks read on 2026-11-21); the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The health endpoint's data_coverage.holidays (the years every venue shares) therefore lists 2026 only.",
-		"XKRX 2027 is the KASI preliminary list (ruling R6); XSHG and XSHE 2027 come from the State Council notice of 5 Nov 2026 (ruling R6); the exchanges' own 2027 notices were not found on the pages read on 2026-11-21.",
+		"Ruling R5 (as of L-19, 2026-12-27): XNSE, XBSP and XIST now carry their exchanges' own 2027 lists. XBOM, XSAU and XDFM still have no 2027 list (their official pages refused this session; reasons under years_without_list), so the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The earlier text of this item: Ruling R5: no 2027 holiday list for XBOM, XNSE, XSAU, XDFM, XIST, XBSP (no official 2027 calendar found on the pages the two checks read on 2026-11-21); the engine answers UNKNOWN (NO_HOLIDAY_DATA_FOR_YEAR) on their 2027 trading days, CLOSED on their weekends. The health endpoint's data_coverage.holidays (the years every venue shares) therefore lists 2026 only. L-19 late-open extension (2026-12-27): XSAU now carries the Saudi Exchange's own 2027 calendar. Only XBOM and XDFM still have no 2027 list (BSE's holiday page shows 2026 only; DFM's circulars list has no 2027 circular, newest 14/2026 of 27 Nov 2026; both read 2026-12-27).",
+		"XKRX 2027 is the KASI preliminary list (ruling R6); XSHG and XSHE 2027 come from the State Council notice of 5 Nov 2026 (ruling R6); the exchanges' own 2027 notices were not found on the pages read on 2026-11-21. L-19 (2026-12-27): KRX's own holiday table now agrees with every XKRX 2026 and 2027 date (second sources added) and adds 31 Dec of each year.",
 		"XDFM 2 and 3 Mar 2026, a fact and not a calendar entry: trading on DFM was suspended on both days by an unscheduled closure. DFM Circular No 03/2026 \"Market closure\" (Issuance Date 01/03/2026; https://assets.dfm.ae/docs/default-source/circulars/dfm/03-2026-market-closure-final-e.pdf, raw PDF) says: \"DFM confirms that trading on the Dubai Financial Market will be suspended effective Monday, 2 March 2026 and on Tuesday 3 March 2026, in line with the Authority’s decision.\" DFM Circular No 05/2026 \"Resumption of Trading\" (Issuance Date 03/03/2026; https://assets.dfm.ae/docs/default-source/circulars/05-2026-resumption-of-trading-english.pdf, raw PDF) says: \"DFM announces the resumption of trading on the Dubai Financial Market on Wednesday, 4 March 2026.\" A schedule calendar cannot foresee such a closure, and XDFM was not yet in the code then (it was added on 17 Mar 2026).",
 		"Served text outside MARKET_CONFIGS described XDFM as having a Fri/Sat weekend and a 14:00 close, and XSES as having no lunch break, at 1ce6d80 (src/index.ts about lines 9495, 9593-9594, 11732, 21402 there). B-498 (1) changes data only; the served text is corrected in a separate commit. Not corrected by B-498 and still contradicting MARKET_CONFIGS in /llms-full.txt: XBSP close 17:00 (data 17:55), XMIL close 17:30 (data 17:35), XCBT and XNYM weekend Sat/Sun (data Sat, Sunday opening 17:00 CT); and the /v5/changelog 5.0 line \"Fri/Sat for XSAU, XDFM\". The XCBO timezone in /llms-full.txt (America/Chicago, against America/New_York in the data) was made to agree with the code in the served-text commit; neither check gives a time zone from Cboe's own hours page (first check line 266 and second check line 20 quote \"9:30 a.m. 4:15 p.m.\" with no zone), and the Eastern-time wording in the checks' Cboe material concerns early-close times only: the FX News Group report quoted at second check line 20 (\"RTH for these options will end at 1:00 p.m. ET\") and the second check's own summary at line 21.",
 		"XDFM 2026: DFM's own per-holiday circulars were read on 2026-11-21 (raw PDFs from assets.dfm.ae; neither check had read them). 06/2026 (17/03/2026) confirms 19 and 20 Mar. 08/2026 (19/05/2026) confirms 26 to 29 May. 09/2026 (11/06/2026) gives the New Hijri Year closure as Monday 15 Jun, with work resuming Tuesday 16 Jun, so 16 Jun was replaced by 15 Jun. 11/2026 (24/08/2026) gives the Prophet's Birthday closure as Friday 28 Aug, resuming Monday 31 Aug, so 25 Aug was replaced by 28 Aug. The later official circular decides.",
 		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read.",
-		"L-19 (2026-12-27): XNSE Friday 29 Oct 2027 is a trading holiday (Diwali Laxmi Pujan) on which NSE holds Muhurat Trading; the circular says \"Timings of Muhurat Trading shall be notified subsequently.\" The day is listed as a holiday, so the engine reads CLOSED during the Muhurat session too. Add the session when NSE publishes its time (a non-overnight venue cannot take special_sessions today; see the next item).",
-		"L-19 (2026-12-27): XBSP Wednesday 10 Feb 2027 (Ash Wednesday) opens at 13:00 (\"A negociação e o registro terão início às 13h\", B3 Calendário do mercado 2027). The engine has no field for a one-day late open, so the data reads OPEN from 10:00 that day, as on 18 Feb 2026 (item above). A per-date late-open field (or special_sessions allowed on non-overnight venues) would fix both, and XKRX's first-trading-day opens.",
-		"L-19 (2026-12-27): XIST half-day close. The 2027 half days (8 Mar, 28 Oct) close at 12:30, the end of continuous trading on half days on Borsa Istanbul's equity-market trading-hours page, consistent with the 18:00 normal close (the end of continuous trading on normal days). The 2026 half days keep 13:00 from the 2026 holidays table (\"Until 13:00\"); on that reading they read OPEN 12:30 to 13:00 when only the closing auction (to 12:35) and closing-price trades (to 12:40) ran. All three 2026 dates are past; not changed here."
+		"L-19 (2026-12-27): XNSE Friday 29 Oct 2027 is a trading holiday (Diwali Laxmi Pujan) on which NSE holds Muhurat Trading; the circular says \"Timings of Muhurat Trading shall be notified subsequently.\" The day is listed as a holiday, so the engine reads CLOSED during the Muhurat session too. Add the session when NSE publishes its time (a non-overnight venue cannot take special_sessions today; see the next item). L-19 late-open extension (2026-12-27): kept CLOSED on purpose. NSE's circular lists the day as a trading holiday, so the regular session does not run; the Muhurat session's time is unpublished, so it cannot be modelled, and the engine never answers OPEN for it. When NSE publishes the time, add the session (a late open plus early close, or a holiday-day window).",
+		"L-19 (2026-12-27): XBSP Wednesday 10 Feb 2027 (Ash Wednesday) opens at 13:00 (\"A negociação e o registro terão início às 13h\", B3 Calendário do mercado 2027). The engine has no field for a one-day late open, so the data reads OPEN from 10:00 that day, as on 18 Feb 2026 (item above). A per-date late-open field (or special_sessions allowed on non-overnight venues) would fix both, and XKRX's first-trading-day opens. L-19 late-open extension (2026-12-27): resolved. The engine now has per-date late opens (lateOpens); 10 Feb 2027 and 18 Feb 2026 open at 13:00.",
+		"L-19 (2026-12-27): XIST half-day close. The 2027 half days (8 Mar, 28 Oct) close at 12:30, the end of continuous trading on half days on Borsa Istanbul's equity-market trading-hours page, consistent with the 18:00 normal close (the end of continuous trading on normal days). The 2026 half days keep 13:00 from the 2026 holidays table (\"Until 13:00\"); on that reading they read OPEN 12:30 to 13:00 when only the closing auction (to 12:35) and closing-price trades (to 12:40) ran. All three 2026 dates are past; not changed here.",
+		"L-19 late-open extension (2026-12-27): XKRX Monday 4 Jan 2027 answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) all day. KRX's English home page says trading hours are \"temporarily adjusted\" that day and points to an attached file; the file downloads instead of opening, and KRX's Korean site refuses this session and the user's Chrome. To fix: read the attached file on https://global.krx.co.kr/main/main.jsp (the year-end banner) and replace the hoursUnconfirmed entry with a late open (lateOpens) at the time it gives, with its source. Korean news reports (not used here) say 10:00.",
+		"L-19 late-open extension (2026-12-27): XNZE 24 and 31 Dec 2027 answer UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE): NZX lists them as abbreviated trading with no time. Replace with early closes when NZX publishes the 2027 time.",
+		"L-19 late-open extension (2026-12-27): XJSE 24 and 31 Dec 2026: still no JSE 2026 notice read (clientportal.jse.co.za and jse.co.za/services pages refuse this session's browser with \"Your request was blocked\"), so 31 Dec 2026 still reads OPEN to 17:00. JSE's own index tiles showed a last update of 24.12.2026 12:06, which suggests a 12:00 close, but that is not a notice."
 	]
 }

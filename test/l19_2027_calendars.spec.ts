@@ -12,8 +12,10 @@
 // Every date here is in data/calendar-sources.json with its source; the B-498
 // agreement test ties the two together. On origin/main before L-19 every 2027
 // weekday at these venues answers UNKNOWN, so each CLOSED and OPEN case below
-// fails there. XBOM, XSAU and XDFM stay UNKNOWN: their official 2027 pages
-// refused this session (see years_without_list in the source file).
+// fails there. XBOM and XDFM stay UNKNOWN: no official 2027 calendar of theirs
+// could be read (see years_without_list in the source file). XSAU's 2027 list,
+// the late opens, KRX's year-end and the NZX abbreviated days are in
+// test/l19_late_open.spec.ts.
 import { describe, it, expect } from 'vitest';
 import { getScheduleStatus, getScheduleDetail } from '../src';
 
@@ -116,10 +118,9 @@ describe('L-19: XNSE on Friday 1 Jan 2027, the first 2027 trading day, around th
 	});
 });
 
-describe('L-19: the three venues whose official 2027 page could not be read stay UNKNOWN on 2027 trading days (ruling R5)', () => {
+describe('L-19: the two venues whose official 2027 calendar could not be read stay UNKNOWN on 2027 trading days (ruling R5)', () => {
 	const cases: [string, string, string][] = [
 		['XBOM', '2027-01-01T05:30:00Z', 'Fri 1 Jan 2027 11:00 IST'],
-		['XSAU', '2027-01-03T08:00:00Z', 'Sun 3 Jan 2027 11:00 AST'],
 		['XDFM', '2027-01-04T07:00:00Z', 'Mon 4 Jan 2027 11:00 GST'],
 	];
 	for (const [mic, utc, what] of cases) {
