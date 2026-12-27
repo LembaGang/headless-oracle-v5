@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, pendingOnly, readBlock, upgradeCheckedProof, parseDetachedFile, bitcoinHeights, type OtsBlock, type OtsUpgradeResult } from './ots';
 import { consistencyHolds, merkleLeaf, merkleRoot, merklePath } from './rfc6962';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
+import { CALENDAR_DAY_NAMES } from './calendar-day-names';
 // L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
 import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
 
@@ -350,6 +351,53 @@ interface SpecialSession {
 	windows: SessionWindow[]; // in time order, not overlapping
 }
 
+// L-19 (2026-12-27): a date on which a venue's regular session opens later than
+// its normal open, by the exchange's own calendar (B3 on Ash Wednesday: "A
+// negociação e o registro terão início às 13h"). Local time. On such a date the
+// minutes before the late open read CLOSED (pre_open, outside_hours) and the
+// session runs from the late open to the normal close, or to the date's half-day
+// close when it has one too. Only for venues that are not overnight; a date that
+// is also a holiday stays a holiday. Before L-19 there was no such field, and the
+// engine read OPEN from the normal open on these dates.
+interface LateOpen {
+	date: string; // YYYY-MM-DD in local exchange timezone
+	openHour: number;
+	openMinute: number;
+}
+
+// L-19: a date on which the exchange has said its trading hours change but the
+// new hours could not be read from the exchange's own notice. The engine answers
+// UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) on such a trading day, all day, rather
+// than OPEN from a normal open it knows is wrong or a time taken from anywhere
+// else. Replace the entry with a late open or an early close, with its source,
+// once the exchange's notice is read.
+//
+// The final L-19 pass (2026-12-27) made the window explicit: by default the whole
+// local day, otherwise [from, to) in local time, for the uncertain part of a day
+// whose other part is certain (the CME evening session before a 2027 holiday,
+// whose hours CME finalizes about two weeks before it). The service fails safe:
+// where an error could be a wrong OPEN and the exchange's own source does not
+// confirm the hours, the answer is UNKNOWN for the uncertain part (the whole day
+// when the time of an early close or late open is unknown).
+interface UnconfirmedHours {
+	date: string; // YYYY-MM-DD in local exchange timezone
+	fromHour?: number; fromMinute?: number; // start of the uncertain window (default 00:00)
+	toHour?: number; toMinute?: number;     // end of the uncertain window, exclusive (default 24:00)
+}
+
+// L-19: the uncertain window of an entry, in local minutes [from, to).
+function unconfirmedWindow(u: UnconfirmedHours): [number, number] {
+	return [(u.fromHour ?? 0) * 60 + (u.fromMinute ?? 0), (u.toHour ?? 24) * 60 + (u.toMinute ?? 0)];
+}
+// L-19: whether a local date and minute fall inside a not-confirmed window.
+function hoursUnconfirmedAt(config: MarketConfig, dateStr: string, timeMinutes: number): boolean {
+	return (config.hoursUnconfirmed ?? []).some((u) => {
+		if (u.date !== dateStr) return false;
+		const [a, b] = unconfirmedWindow(u);
+		return timeMinutes >= a && timeMinutes < b;
+	});
+}
+
 interface MarketConfig {
 	name: string;
 	timezone: string;
@@ -363,6 +411,8 @@ interface MarketConfig {
 	weekends?: string[]; // e.g. ['Fri', 'Sat'] for Middle Eastern exchanges; default ['Sat', 'Sun']
 	overnightSession?: boolean; // true for exchanges with sessions that span midnight (e.g. CME Globex 17:00–16:00 CT)
 	specialSessions?: SpecialSession[]; // B-499: per-date windows for an overnight venue
+	lateOpens?: LateOpen[]; // L-19: per-date late opens (venues that are not overnight)
+	hoursUnconfirmed?: UnconfirmedHours[]; // L-19: dates whose changed hours are not yet read: UNKNOWN
 	// B-490 (1): the venue trades every minute of every day. The schedule is
 	// OPEN at every instant and needs no holiday calendar, so the year-keyed
 	// fail-closed guard does not apply. Before this flag the 24/7 venues were
@@ -565,11 +615,17 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-03-29', // Easter Monday
 			],
 		},
+		// L-19 final pass (2026-12-27): Euronext's own page lists these as "*Half Trading
+		// Day" for Paris and says the hours are on its client portal (log-in), so no time
+		// is published. The close here is 14:00 (CLOSED from 14:00), not the 14:05 carried
+		// over from 2021: 17:30, the normal close here, is the end of continuous trading,
+		// and on a half day continuous trading ends at 14:00, so 14:00-14:05 (the closing
+		// auction) must not be signed OPEN. Fail safe: a later close only with Euronext's word.
 		halfDays: [
-			{ date: '2026-12-24', closeHour: 14, closeMinute: 5 }, // Christmas Eve (half trading day)
-			{ date: '2026-12-31', closeHour: 14, closeMinute: 5 }, // New Year's Eve (half trading day)
-			{ date: '2027-12-24', closeHour: 14, closeMinute: 5 }, // Christmas Eve (half trading day)
-			{ date: '2027-12-31', closeHour: 14, closeMinute: 5 }, // New Year's Eve (half trading day)
+			{ date: '2026-12-24', closeHour: 14, closeMinute: 0 }, // Christmas Eve (half trading day)
+			{ date: '2026-12-31', closeHour: 14, closeMinute: 0 }, // New Year's Eve (half trading day)
+			{ date: '2027-12-24', closeHour: 14, closeMinute: 0 }, // Christmas Eve (half trading day)
+			{ date: '2027-12-31', closeHour: 14, closeMinute: 0 }, // New Year's Eve (half trading day)
 		],
 	},
 
@@ -659,9 +715,16 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-10-28', // Deepavali
 			],
 		},
+		// L-19 final pass (2026-12-27): SGX's own trading page lists the half days of 2026
+		// and 2027 (Eve of Chinese New Year, of Christmas and of New Year) and gives the
+		// half-day trading phase as "Open: 09:00am - 12:00pm".
 		halfDays: [
+			{ date: '2026-02-16', closeHour: 12, closeMinute: 0 }, // Eve of Chinese New Year (SGX page)
 			{ date: '2026-12-24', closeHour: 12, closeMinute: 0 }, // Christmas Eve
 			{ date: '2026-12-31', closeHour: 12, closeMinute: 0 }, // New Year's Eve
+			{ date: '2027-02-05', closeHour: 12, closeMinute: 0 }, // Eve of Chinese New Year (SGX page)
+			{ date: '2027-12-24', closeHour: 12, closeMinute: 0 }, // Eve of Christmas (SGX page)
+			{ date: '2027-12-31', closeHour: 12, closeMinute: 0 }, // Eve of New Year (SGX page)
 		],
 	},
 
@@ -725,9 +788,11 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-11-24', // Prakash Gurpurb Sri Guru Nanak Dev
 				'2026-12-25', // Christmas
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// No '2027' list on purpose (ruling R5): BSE's own 2027 notice could not be read.
+			// Rechecked 2026-12-27 (L-19): www.bseindia.com refused this session's browser
+			// (HTTP 403, Access Denied) and its network; NSE's 2027 circular is NSE's alone
+			// (2026 differed by one date), so the engine answers UNKNOWN on 2027 trading days.
+			// See data/calendar-sources.json.
 		},
 	},
 
@@ -755,9 +820,22 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-11-24', // Prakash Gurpurb Sri Guru Nanak Dev
 				'2026-12-25', // Christmas
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// L-19: NSE circular 173/2026 (NSE/CMTR/78111), 22 Dec 2026, "Trading holidays for
+			// the calendar year 2027", read whole on 2026-12-27. Its weekday table only; the
+			// nine holidays it lists on a Saturday or Sunday are weekends here already.
+			// Friday 1 Jan 2027 is not a holiday on it, so the market trades that day.
+			'2027': [
+				'2027-01-26', // Republic Day
+				'2027-03-10', // Id-Ul-Fitr (Ramadan Eid)
+				'2027-03-22', // Holi
+				'2027-03-26', // Good Friday
+				'2027-04-14', // Dr. Baba Saheb Ambedkar Jayanti
+				'2027-04-15', // Shri Ram Navami
+				'2027-04-19', // Shri Mahavir Jayanti
+				'2027-05-17', // Bakri Id
+				'2027-06-16', // Muharram
+				'2027-10-29', // Diwali Laxmi Pujan (Muhurat Trading that day, timings "notified subsequently"; not modelled)
+			],
 		},
 	},
 
@@ -871,6 +949,10 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 
 	// ── South Korea ────────────────────────────────────────────────────────────
 	// No DST. KST = UTC+9 year-round.
+	// L-19: 2026 and 2027 holidays agree with KRX's own holiday table ("Market
+	// Closing(Holiday)", global.krx.co.kr, read 2026-12-27), which adds the End of Year
+	// Holiday on 31 Dec of each year (KRX rule: "December 31st (when it's a holiday or a
+	// Saturday, one previous business day closest to the December 31st)").
 	XKRX: {
 		name: 'Korea Exchange',
 		timezone: 'Asia/Seoul',
@@ -894,6 +976,7 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-10-05', // Substitute holiday (National Foundation Day)
 				'2026-10-09', // Hangul Day
 				'2026-12-25', // Christmas
+				'2026-12-31', // End of Year Holiday (L-19: KRX's own holiday table)
 			],
 			'2027': [
 				'2027-01-01', // New Year's Day
@@ -911,8 +994,19 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-10-04', // Holiday on the KASI 2027 list
 				'2027-10-11', // Substitute holiday (Hangul Day)
 				'2027-12-27', // Substitute holiday (Christmas)
+				'2027-12-31', // End of Year Holiday (L-19: KRX's own holiday table)
 			],
 		},
+		// L-19: KRX's own site (global.krx.co.kr, read 2026-12-27) says: "Please be informed
+		// of the 2026 year-end market schedule and temporary adjustments to trading hours on
+		// the first trading day of 2027 (January 4). KRX markets will be closed on December
+		// 31, 2026. For more information, please refer to the attached file." The attached
+		// file, which gives the new hours, could not be opened here, and the KRX Korean site
+		// refuses this session, so Monday 4 Jan 2027 answers UNKNOWN until those hours are
+		// read from KRX itself (then replace this with a late open).
+		hoursUnconfirmed: [
+			{ date: '2027-01-04' }, // first trading day of 2027: hours "temporarily adjusted", time not read
+		],
 	},
 
 	// ── South Africa ───────────────────────────────────────────────────────────
@@ -948,6 +1042,16 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-12-27', // Day of Goodwill observed (26 Dec is a Sunday)
 			],
 		},
+		// L-19 final pass (2026-12-27): JSE closes early on New Year's Eve and Christmas
+		// Eve, but no JSE notice giving the time (or confirming any part of the day) could
+		// be read: JSE's market-communications pages refuse this service's browser, and
+		// they are not to be reached another way. Earlier years closed at 12:00 (a 2025
+		// secondary note). Fail safe: UNKNOWN all day until JSE's own notice is read.
+		hoursUnconfirmed: [
+			{ date: '2026-12-31' }, // New Year's Eve: early close, time not confirmed by JSE
+			{ date: '2027-12-24' }, // Christmas Eve: early close expected, time not confirmed by JSE
+			{ date: '2027-12-31' }, // New Year's Eve: early close expected, time not confirmed by JSE
+		],
 	},
 
 	// ── Brazil ─────────────────────────────────────────────────────────────────
@@ -974,10 +1078,34 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-12-25', // Christmas Day
 				'2026-12-31', // New Year's Eve
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// L-19: B3's "Calendário do mercado 2027" (holidays page, Portuguese edition; all
+			// twelve months; the English edition showed only January and February), read whole
+			// on 2026-12-27. Listed: every day on which it says "Não haverá negociação nos
+			// mercados de renda variável". US holidays there affect only B3's FX clearing and
+			// are not closures. Ash Wednesday 10 Feb 2027 opens at 13:00 ("A negociação e o
+			// registro terão início às 13h"): see lateOpens below.
+			'2027': [
+				'2027-01-01', // Confraternização Universal (New Year's Day)
+				'2027-02-08', // Carnaval
+				'2027-02-09', // Carnaval
+				'2027-03-26', // Sexta-feira Santa (Good Friday)
+				'2027-04-21', // Tiradentes
+				'2027-05-27', // Corpus Christi
+				'2027-09-07', // Independência do Brasil
+				'2027-10-12', // Nossa Srª Aparecida
+				'2027-11-02', // Finados (All Souls' Day)
+				'2027-11-15', // Proclamação da República
+				'2027-12-24', // Véspera de Natal (no trading session)
+				'2027-12-31', // Expediente interno nas instituições bancárias (no trading session)
+			],
 		},
+		// L-19: Ash Wednesday, "Quarta-feira de Cinzas - Horário especial de negociação":
+		// "A negociação e o registro terão início às 13h" (B3 Calendário do mercado 2026 and
+		// 2027, Portuguese holidays page, read 2026-12-27). Close unchanged (17:55).
+		lateOpens: [
+			{ date: '2026-02-18', openHour: 13, openMinute: 0 }, // Quarta-feira de Cinzas 2026
+			{ date: '2027-02-10', openHour: 13, openMinute: 0 }, // Quarta-feira de Cinzas 2027
+		],
 	},
 
 	// ── Switzerland ────────────────────────────────────────────────────────────
@@ -1042,8 +1170,13 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 	// ── Turkey ─────────────────────────────────────────────────────────────────
 	// No DST since 2016. TRT = UTC+3 year-round.
 	// Islamic holidays (Eid al-Fitr, Eid al-Adha) shift ~11 days earlier each year.
-	// 2026 dates are from Borsa Istanbul's official holidays page; no 2027 calendar
-	// was found on the page read on 2026-11-21, so there is no 2027 list (ruling R5).
+	// 2026 dates are from Borsa Istanbul's official holidays page. 2027 (L-19): Borsa
+	// Istanbul's "Equity Market 2027 Holiday Schedule" (PDF linked from the same page),
+	// read whole on 2026-12-27. It says "trading will be half day" on 8 Mar and 28 Oct 2027
+	// without a time; the close used is the end of continuous trading on half days,
+	// 12:30, from Borsa Istanbul's equity-market trading-hours page (normal days end
+	// continuous trading at 18:00, the close here). The 2026 half days keep the 13:00 of
+	// the 2026 holidays table ("Until 13:00"); that difference is an open item.
 	XIST: {
 		name: 'Borsa Istanbul',
 		timezone: 'Europe/Istanbul',
@@ -1062,14 +1195,26 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-07-15', // Democracy and National Unity Day
 				'2026-10-29', // Republic Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			'2027': [
+				'2027-01-01', // New Year's Day
+				'2027-03-09', // Ramadan Feast
+				'2027-03-10', // Ramadan Feast
+				'2027-03-11', // Ramadan Feast
+				'2027-04-23', // National Sovereignty and Children's Day
+				'2027-05-17', // Eid Al-Adha (Feast of the Sacrifice)
+				'2027-05-18', // Eid Al-Adha (Feast of the Sacrifice)
+				'2027-05-19', // Eid Al-Adha / Commemoration of Atatürk, Youth and Sports Day
+				'2027-07-15', // Democracy and National Unity Day
+				'2027-08-30', // Victory Day
+				'2027-10-29', // Republic Day
+			],
 		},
 		halfDays: [
 			{ date: '2026-03-19', closeHour: 13, closeMinute: 0 }, // Ramadan Feast eve (half day)
 			{ date: '2026-05-26', closeHour: 13, closeMinute: 0 }, // Eid Al-Adha eve (half day)
 			{ date: '2026-10-28', closeHour: 13, closeMinute: 0 }, // Republic Day eve (half day)
+			{ date: '2027-03-08', closeHour: 12, closeMinute: 30 }, // Eve of Ramadan Feast (half day)
+			{ date: '2027-10-28', closeHour: 12, closeMinute: 30 }, // Eve of Republic Day (half day)
 		],
 	},
 
@@ -1079,6 +1224,8 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 	// Islamic holidays shift ~11 days earlier each year.
 	// 2026 Eid dates are from Tadawul's own notice (Eid al-Fitr) and two secondary
 	// reports (Eid al-Adha); no 2027 calendar was found on any page read on 2026-11-21 (ruling R5).
+	// L-19 (2026-12-27): the Saudi Exchange's own Holiday Calendar, read whole, agrees with
+	// every 2026 date here (Founding Day included) and gives 2027; see the 2027 list.
 	XSAU: {
 		name: 'Saudi Exchange (Tadawul)',
 		timezone: 'Asia/Riyadh',
@@ -1087,7 +1234,7 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 		weekends: ['Fri', 'Sat'], // Sunday is a trading day
 		holidays: {
 			'2026': [
-				'2026-02-22', // Saudi Founding Day (not verified)
+				'2026-02-22', // Saudi Founding Day (L-19: on the Saudi Exchange Holiday Calendar)
 				'2026-03-17', // Eid al-Fitr holiday
 				'2026-03-18', // Eid al-Fitr holiday
 				'2026-03-19', // Eid al-Fitr holiday
@@ -1100,9 +1247,25 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-05-28', // Eid al-Adha holiday
 				'2026-09-23', // Saudi National Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// L-19: the Saudi Exchange Holiday Calendar (saudiexchange.sa, read whole on
+			// 2026-12-27; it lists 2027 to 2029). Eid closures are every trading day between
+			// "Trading will discontinue at the end of trading day" and "Trading will resume";
+			// the Eid dates are "According to the UMM AL-QURA calendar", so a later Tadawul
+			// notice for an Eid decides (ruling R1). Sunday is a trading day here.
+			'2027': [
+				'2027-02-22', // Founding Day of Saudi Arabia
+				'2027-03-07', // Eid Al Fiter Holiday (trading discontinues after 04/03/2027)
+				'2027-03-08', // Eid Al Fiter Holiday
+				'2027-03-09', // Eid Al Fiter Holiday
+				'2027-03-10', // Eid Al Fiter Holiday
+				'2027-03-11', // Eid Al Fiter Holiday (trading resumes 14/03/2027)
+				'2027-05-16', // Eid Al Adha Holiday (trading discontinues after 13/05/2027)
+				'2027-05-17', // Eid Al Adha Holiday
+				'2027-05-18', // Eid Al Adha Holiday
+				'2027-05-19', // Eid Al Adha Holiday
+				'2027-05-20', // Eid Al Adha Holiday (trading resumes 23/05/2027)
+				'2027-09-23', // National Day of Saudi Arabia
+			],
 		},
 	},
 
@@ -1137,9 +1300,11 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2026-12-02', // UAE National Day
 				'2026-12-03', // UAE National Day
 			],
-			// No '2027' list on purpose: no official 2027 calendar was found on the pages the
-			// checks read on 2026-11-21 (ruling R5), so the engine answers UNKNOWN on 2027
-			// trading days. See data/calendar-sources.json.
+			// No '2027' list on purpose (ruling R5): rechecked 2026-12-27 (L-19); DFM's
+			// circulars list stopped this session's browser at a security check it failed
+			// ("Failed to verify your browser"), and a web search found no DFM 2027 circular
+			// (the 2026 one was issued 29/12/2025). UNKNOWN on 2027 trading days.
+			// See data/calendar-sources.json.
 		},
 	},
 
@@ -1178,6 +1343,19 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-12-28', // Boxing Day observed
 			],
 		},
+		// L-19: NZX memo "NZX Market Holidays - 2026/2028" (NZX Product Operations, 1 Dec 2026,
+		// announcement 484808) lists 24 and 31 Dec 2026 and 24 and 31 Dec 2027 as "Abbreviated
+		// Trading" with no time. NZX announcement 484967 (3 Dec 2026): "NZX markets will operate
+		// abbreviated hours on Thursday, 24 December and Thursday, 31 December, closing at
+		// 1.30pm." No 2027 time is published, so the 2027 dates answer UNKNOWN.
+		halfDays: [
+			{ date: '2026-12-24', closeHour: 13, closeMinute: 30 }, // Business Day Prior to Christmas Day: abbreviated trading
+			{ date: '2026-12-31', closeHour: 13, closeMinute: 30 }, // Business Day Prior to New Year's Day: abbreviated trading
+		],
+		hoursUnconfirmed: [
+			{ date: '2027-12-24' }, // Business Day Prior to Christmas Day: abbreviated trading, time not published
+			{ date: '2027-12-31' }, // Business Day Prior to New Year's Day: abbreviated trading, time not published
+		],
 	},
 
 	// ── Finland ────────────────────────────────────────────────────────────────
@@ -1303,6 +1481,29 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 15 }] }, // close 12:15, no evening session
 			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
 		],
+		// L-19 final pass (2026-12-27): CME's 2027 Globex holiday table (trading-hours page,
+		// read 2026-12-27) lists the 2027 holiday periods but says "Trading hours are
+		// usually finalized approximately two weeks prior to the holiday". Until then the
+		// evening session before each 2027 holiday (from 17:00 CT, which begins the
+		// holiday's trade date) and the days CME lists as holidays that are not full
+		// closures here (Good Friday 26 Mar, Juneteenth 18 Jun, to the 16:00 close) answer
+		// UNKNOWN; also the Sunday evenings that end the Good Friday and Christmas periods.
+		// Replace each with special sessions when CME's table for it is read.
+		hoursUnconfirmed: [
+			{ date: '2027-01-17', fromHour: 17, fromMinute: 0 }, // Sun: evening before MLK Day
+			{ date: '2027-02-14', fromHour: 17, fromMinute: 0 }, // Sun: evening before Presidents' Day
+			{ date: '2027-03-25', fromHour: 17, fromMinute: 0 }, // Thu: evening before Good Friday
+			{ date: '2027-03-26', toHour: 16, toMinute: 0 },     // Fri: Good Friday (in CME's holiday period 26-28 Mar)
+			{ date: '2027-03-28', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Good Friday period
+			{ date: '2027-05-30', fromHour: 17, fromMinute: 0 }, // Sun: evening before Memorial Day
+			{ date: '2027-06-17', fromHour: 17, fromMinute: 0 }, // Thu: evening before Juneteenth
+			{ date: '2027-06-18', toHour: 16, toMinute: 0 },     // Fri: Juneteenth (in CME's holiday period 17-18 Jun)
+			{ date: '2027-07-04', fromHour: 17, fromMinute: 0 }, // Sun: evening before Independence Day (observed)
+			{ date: '2027-09-05', fromHour: 17, fromMinute: 0 }, // Sun: evening before Labor Day
+			{ date: '2027-11-24', fromHour: 17, fromMinute: 0 }, // Wed: evening before Thanksgiving
+			{ date: '2027-12-23', fromHour: 17, fromMinute: 0 }, // Thu: evening before Christmas (observed Fri 24)
+			{ date: '2027-12-26', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Christmas period
+		],
 	},
 
 	// New York Mercantile Exchange (CME Group) — ISO 10383 MIC XNYM
@@ -1344,6 +1545,29 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 			{ date: '2026-11-27', windows: [{ startHour: 0, startMinute: 0, endHour: 13, endMinute: 45 }] }, // close 13:45
 			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 45 }] }, // close 12:45, no evening session
 			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
+		],
+		// L-19 final pass (2026-12-27): CME's 2027 Globex holiday table (trading-hours page,
+		// read 2026-12-27) lists the 2027 holiday periods but says "Trading hours are
+		// usually finalized approximately two weeks prior to the holiday". Until then the
+		// evening session before each 2027 holiday (from 17:00 CT, which begins the
+		// holiday's trade date) and the days CME lists as holidays that are not full
+		// closures here (Good Friday 26 Mar, Juneteenth 18 Jun, to the 16:00 close) answer
+		// UNKNOWN; also the Sunday evenings that end the Good Friday and Christmas periods.
+		// Replace each with special sessions when CME's table for it is read.
+		hoursUnconfirmed: [
+			{ date: '2027-01-17', fromHour: 17, fromMinute: 0 }, // Sun: evening before MLK Day
+			{ date: '2027-02-14', fromHour: 17, fromMinute: 0 }, // Sun: evening before Presidents' Day
+			{ date: '2027-03-25', fromHour: 17, fromMinute: 0 }, // Thu: evening before Good Friday
+			{ date: '2027-03-26', toHour: 16, toMinute: 0 },     // Fri: Good Friday (in CME's holiday period 26-28 Mar)
+			{ date: '2027-03-28', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Good Friday period
+			{ date: '2027-05-30', fromHour: 17, fromMinute: 0 }, // Sun: evening before Memorial Day
+			{ date: '2027-06-17', fromHour: 17, fromMinute: 0 }, // Thu: evening before Juneteenth
+			{ date: '2027-06-18', toHour: 16, toMinute: 0 },     // Fri: Juneteenth (in CME's holiday period 17-18 Jun)
+			{ date: '2027-07-04', fromHour: 17, fromMinute: 0 }, // Sun: evening before Independence Day (observed)
+			{ date: '2027-09-05', fromHour: 17, fromMinute: 0 }, // Sun: evening before Labor Day
+			{ date: '2027-11-24', fromHour: 17, fromMinute: 0 }, // Wed: evening before Thanksgiving
+			{ date: '2027-12-23', fromHour: 17, fromMinute: 0 }, // Thu: evening before Christmas (observed Fri 24)
+			{ date: '2027-12-26', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Christmas period
 		],
 	},
 
@@ -1482,6 +1706,10 @@ export function edgeCaseCount(year: number): {
 		if (config.halfDays) {
 			halfDays += config.halfDays.filter((h) => h.date.startsWith(yearStr)).length;
 		}
+		// L-19: a per-date late open is a changed-hours day like an early close.
+		if (config.lateOpens) {
+			halfDays += config.lateOpens.filter((l) => l.date.startsWith(yearStr)).length;
+		}
 
 		// Compare UTC offset in January vs July — a difference means DST is observed
 		if (utcOffsetMinutes(config.timezone, janSample) !== utcOffsetMinutes(config.timezone, julSample)) {
@@ -1575,6 +1803,7 @@ const HALT_DETECTION_ACTIVE = new Set(['XNYS', 'XNAS']);
 type UnknownReason =
 	| 'UNSUPPORTED_MIC'            // no MARKET_CONFIGS entry for this MIC
 	| 'NO_HOLIDAY_DATA_FOR_YEAR'   // calendar has no holiday list for the current local year
+	| 'HOURS_NOT_CONFIRMED_FOR_DATE' // L-19: the exchange changed this date's hours; the new hours are not yet read
 	| 'DETERMINATION_ERROR';       // Tier 1 threw; Tier 2 signed the fail-closed receipt
 
 function getHaltDetection(mic: string): 'active' | 'schedule_only' {
@@ -1890,7 +2119,20 @@ export function getScheduleDetail(mic: string, now: Date): ScheduleDetail {
 	}
 
 	const timeMinutes = hour * 60 + minute;
-	const openMinutes = config.openHour * 60 + config.openMinute;
+
+	// L-19: a trading day (or the part of one) whose hours the exchange has not
+	// confirmed in its own source, where an error could be a wrong OPEN. UNKNOWN for
+	// that window (by default the whole day): OPEN from the normal hours would be a
+	// signed answer that may be wrong. A listed holiday on the same date wins.
+	if (hoursUnconfirmedAt(config, dateStr, timeMinutes) && !yearHolidays.includes(dateStr)) {
+		return { status: 'UNKNOWN', source: 'SYSTEM', reason: 'HOURS_NOT_CONFIRMED_FOR_DATE', phase: 'unknown', closure: 'calendar_unavailable' };
+	}
+
+	// L-19: a per-date late open replaces the normal open for that date only.
+	const lateOpen = config.lateOpens?.find((l) => l.date === dateStr);
+	const openMinutes = lateOpen
+		? lateOpen.openHour * 60 + lateOpen.openMinute
+		: config.openHour * 60 + config.openMinute;
 
 	// B-499: a date with its own windows (an overnight venue's holiday table) is
 	// decided by them alone, before the holiday list and the overnight rules.
@@ -1979,6 +2221,135 @@ export function getScheduleStatus(mic: string, now: Date): MarketStatusResult {
 		: { status: d.status, source: d.source };
 }
 
+// L-24 (2026-12-27): the plain-text account of what decided a schedule status.
+// Before L-24 /v5/historical quoted only a venue's REGULAR hours and then said
+// "outside trading hours", so on a special day (Euronext Paris closing at 14:00 on
+// 24 Dec) the answer read CLOSED beside hours that seemed to say OPEN, and a model
+// reading it concluded the status was wrong. This names the deciding fact instead:
+// the holiday by name, the early close or late open with its time, the window whose
+// hours the exchange has not confirmed and why, the missing calendar year, the
+// weekend, the lunch break, the special-hours windows of an overnight venue. It
+// reads getScheduleDetail's own answer and the same calendar entries, so it cannot
+// explain a status the engine did not give. Names come from data/calendar-sources.json
+// through src/calendar-day-names.ts. Wording only: unsigned, and no status changes.
+export function explainScheduleStatus(mic: string, at: Date, tense: 'past' | 'present' = 'past', atLabel?: string): string {
+	const P = tense === 'past';
+	const was = P ? 'was' : 'is';
+	const config = MARKET_CONFIGS[mic];
+	if (!config) return `${mic} is not a supported exchange, so the status ${was} UNKNOWN. Treat UNKNOWN as CLOSED.`;
+	const d = getScheduleDetail(mic, at);
+	const name = config.name;
+	const tz = config.timezone;
+	const hm = (h: number, m: number) => `${pad2(h)}:${pad2(m)}`;
+	const regOpen = hm(config.openHour, config.openMinute);
+	const regClose = hm(config.closeHour, config.closeMinute);
+	if (config.alwaysOpen) return `${name} (${mic}) trades around the clock, every day, with no holiday calendar, so it ${was} open.`;
+
+	const { weekday, year, dateStr, hour, minute } = getLocalTimeParts(tz, at);
+	const localTime = hm(hour, minute);
+	const head = `${name} (${mic}). At ${atLabel ?? at.toISOString()}, local time ${was} ${weekday} ${dateStr} ${localTime} ${tz}.`;
+	const say = (s: string) => `${head} ${s}`;
+	const names = CALENDAR_DAY_NAMES[mic]?.[dateStr] ?? {};
+	const named = (n: string | undefined) => (n ? ` (${n})` : '');
+	const unknownTail = ` Treat UNKNOWN as CLOSED.`;
+	const lunch = config.lunchBreak
+		? `${hm(config.lunchBreak.startHour, config.lunchBreak.startMinute)}-${hm(config.lunchBreak.endHour, config.lunchBreak.endMinute)}`
+		: null;
+	const regularHours = config.overnightSession
+		? `its regular session runs from ${regOpen} to ${regClose} the next day, with a daily break ${regClose}-${regOpen} ${tz}`
+		: `its regular hours are ${regOpen}-${regClose} ${tz}${lunch ? `, with a lunch break ${lunch}` : ''}`;
+
+	if (d.closure === 'weekend') {
+		const weekends = config.weekends ?? ['Sat', 'Sun'];
+		return say(`${weekday} is a weekend day at this exchange (its weekend is ${weekends.join(' and ')}), so it ${was} closed all day.`);
+	}
+	if (d.status === 'UNKNOWN' && d.reason === 'NO_HOLIDAY_DATA_FOR_YEAR') {
+		return say(`No ${year} holiday calendar is loaded for this exchange (missing holiday data for this year), so the status ${was} UNKNOWN: without it a holiday or changed hours on ${dateStr} cannot be ruled out.${unknownTail}`);
+	}
+	if (d.status === 'UNKNOWN' && d.reason === 'HOURS_NOT_CONFIRMED_FOR_DATE') {
+		const minutes = hour * 60 + minute;
+		const u = (config.hoursUnconfirmed ?? []).find((x) => {
+			if (x.date !== dateStr) return false;
+			const [a, b] = unconfirmedWindow(x);
+			return minutes >= a && minutes < b;
+		});
+		let window = 'the whole local day';
+		if (u) {
+			const [a, b] = unconfirmedWindow(u);
+			const t = (m: number) => hm(Math.floor(m / 60), m % 60);
+			if (a > 0 && b < 1440) window = `${t(a)}-${t(b)} local time`;
+			else if (a > 0) window = `${t(a)} local time to the end of the day`;
+			else if (b < 1440) window = `the start of the day to ${t(b)} local time`;
+		}
+		return say(`The hours on ${dateStr} differ from the regular hours${named(names.hours_unconfirmed)}, but the new hours are not confirmed by the exchange's own published source. They are unconfirmed for ${window}, and ${localTime} falls in that window, so the status ${was} UNKNOWN rather than an OPEN or CLOSED read from the regular hours (${regularHours}).${unknownTail}`);
+	}
+	if (d.status === 'UNKNOWN') {
+		return say(`The status ${was} UNKNOWN (${d.reason}).${unknownTail}`);
+	}
+
+	// B-499: an overnight venue's per-date windows decide the date alone.
+	const special = config.specialSessions?.find((s) => s.date === dateStr);
+	if (special) {
+		const windows = special.windows.map((w) => `${hm(w.startHour, w.startMinute)}-${w.endHour === 24 ? '24:00' : hm(w.endHour, w.endMinute)}`);
+		const set = windows.length ? `trading only ${windows.join(' and ')} ${tz}` : 'no trading';
+		const intro = `${dateStr} ${P ? 'had' : 'has'} special holiday hours at this exchange${named(names.special_session)}: ${set}, in place of the regular session (${regularHours}).`;
+		if (d.status === 'OPEN') return say(`${intro} ${localTime} falls inside those hours, so it ${was} open.`);
+		if (d.closure === 'early_close') {
+			const last = windows[windows.length - 1]?.split('-')[1];
+			return say(`${intro} Trading ${P ? 'ended' : 'ends'} early, at ${last}, and ${localTime} ${was} after that, so it ${was} closed.`);
+		}
+		if (d.phase === 'pre_open') return say(`${intro} ${localTime} ${was} before those hours began, so it ${was} closed.`);
+		return say(`${intro} ${localTime} falls outside those hours, so it ${was} closed.`);
+	}
+
+	if (d.closure === 'holiday') {
+		return say(`${dateStr} ${was} an exchange holiday${named(names.holiday)}, so it ${was} closed all day.`);
+	}
+
+	const lateOpen = config.lateOpens?.find((l) => l.date === dateStr);
+	const halfDay = config.halfDays?.find((h) => h.date === dateStr);
+	const sessionOpen = lateOpen ? hm(lateOpen.openHour, lateOpen.openMinute) : regOpen;
+	const lateText = lateOpen
+		? ` Trading ${P ? 'opened' : 'opens'} late that day, at ${sessionOpen} instead of the regular ${regOpen}${named(names.late_open)}.`
+		: '';
+
+	if (halfDay) {
+		const hdClose = hm(halfDay.closeHour, halfDay.closeMinute);
+		const intro = `${dateStr} ${was} an early-close day${named(names.early_close)}: trading ${P ? 'ran' : 'runs'} ${sessionOpen}-${hdClose} ${tz}, with an early close at ${hdClose} instead of the regular ${regClose}.${lateText}`;
+		if (d.status === 'OPEN') return say(`${intro} ${localTime} ${was} within that day's session, so it ${was} open.`);
+		if (d.phase === 'pre_open') return say(`${intro} ${localTime} ${was} before the open at ${sessionOpen}, so it ${was} closed.`);
+		return say(`${intro} ${localTime} ${was} after the early close at ${hdClose}, so it ${was} closed.`);
+	}
+
+	if (config.overnightSession) {
+		const sessionText = `The regular session runs from ${regOpen} to ${regClose} the next day, with a daily break ${regClose}-${regOpen} ${tz}.`;
+		if (d.status === 'OPEN') return say(`${sessionText} ${localTime} ${was} within the session, so it ${was} open.`);
+		if (d.phase === 'maintenance') return say(`${sessionText} ${localTime} falls in the daily break ${regClose}-${regOpen}, so it ${was} closed.`);
+		if (d.phase === 'post_close') {
+			const next = getLocalTimeParts(tz, new Date(at.getTime() + 86400000)).weekday;
+			return say(`${sessionText} The evening session that would start at ${regOpen} does not run, because the next day (${next}) is a weekend day, so it ${was} closed.`);
+		}
+		const prev = getLocalTimeParts(tz, new Date(at.getTime() - 86400000));
+		const prevName = CALENDAR_DAY_NAMES[mic]?.[prev.dateStr]?.holiday;
+		const prevWhy = (config.weekends ?? ['Sat', 'Sun']).includes(prev.weekday)
+			? `a weekend day (${prev.weekday})`
+			: `an exchange holiday${named(prevName)}`;
+		return say(`${sessionText} The hours before ${regOpen} belong to a session that starts the previous evening, and the previous day (${prev.dateStr}) was ${prevWhy}. No session ran into this morning, so it ${was} closed.`);
+	}
+
+	const hoursText = lateOpen
+		? `${dateStr} ${was} a late-open day${named(names.late_open)}: trading ${P ? 'opened' : 'opens'} at ${sessionOpen} instead of the regular ${regOpen}, and the session ${P ? 'ran' : 'runs'} ${sessionOpen}-${regClose} ${tz}${lunch ? ` (lunch break ${lunch})` : ''}.`
+		: `${dateStr} ${was} a regular trading day: ${regularHours}.`;
+	if (d.status === 'OPEN') return say(`${hoursText} ${localTime} ${was} within those hours, so it ${was} open.`);
+	if (d.phase === 'lunch_break' && config.lunchBreak) {
+		const resume = hm(config.lunchBreak.endHour, config.lunchBreak.endMinute);
+		return say(`${hoursText} ${localTime} falls in the lunch break ${lunch}; trading ${P ? 'resumed' : 'resumes'} at ${resume}, so it ${was} closed.`);
+	}
+	if (d.phase === 'pre_open') return say(`${hoursText} ${localTime} ${was} before the ${lateOpen ? 'late ' : ''}open at ${sessionOpen}, so it ${was} closed.`);
+	if (d.phase === 'post_close') return say(`${hoursText} ${localTime} ${was} after the close at ${regClose}, so it ${was} closed.`);
+	return say(`${hoursText} The status ${was} ${d.status} (${d.phase}, ${d.closure}).`);
+}
+
 // B-490: read-only views of the calendar data, for tests that walk every
 // exchange (functions, because the Workers runtime rejects non-function exports).
 export function scheduleMics(): string[] {
@@ -2052,9 +2423,17 @@ function getNextSession(mic: string, now: Date): NextSession | null {
 
 		const sessionWeekends = config.weekends ?? ['Sat', 'Sun'];
 		if (!sessionWeekends.includes(weekday) && !yearHolidays.includes(dateStr)) {
+			// L-19: a trading day whose changed hours are not yet read has no session
+			// we can state; stop (fail closed), as for a year with no calendar.
+			if (config.hoursUnconfirmed?.some((u) => u.date === dateStr)) return null;
+
 			// Determine effective open/close for this day
 			let closeH = config.closeHour;
 			let closeM = config.closeMinute;
+			// L-19: a per-date late open moves this day's open only.
+			const lateOpen = config.lateOpens?.find((l) => l.date === dateStr);
+			const openH = lateOpen ? lateOpen.openHour : config.openHour;
+			const openM = lateOpen ? lateOpen.openMinute : config.openMinute;
 
 			if (config.halfDays) {
 				const halfDay = config.halfDays.find((h) => h.date === dateStr);
@@ -2065,7 +2444,7 @@ function getNextSession(mic: string, now: Date): NextSession | null {
 			}
 
 			const openUTC  = localToUTC(
-				`${year}-${month}-${day}T${pad2(config.openHour)}:${pad2(config.openMinute)}:00`,
+				`${year}-${month}-${day}T${pad2(openH)}:${pad2(openM)}:00`,
 				config.timezone,
 			);
 			const closeUTC = localToUTC(
@@ -13091,9 +13470,9 @@ Response shape:
 
 ## Acting on the result
 - OPEN: normal trading session. Safe to proceed after verifying the signature (see verify-receipt).
-- CLOSED: outside session hours, weekend, holiday, or lunch break. Do not execute.
+- CLOSED: outside that date's session hours (an early close or a late open on the exchange's calendar included), weekend, holiday, or lunch break. Do not execute. /v5/historical (reasoning) and /v5/schedule (note) say in words which of these decided it.
 - HALTED: a circuit breaker or manual halt is active. Do not execute.
-- UNKNOWN: the oracle could not determine state. Treat as CLOSED. Do not execute.
+- UNKNOWN: the oracle could not determine state (no calendar for the year, or the exchange has changed that date's hours and the new hours are not confirmed by its own source; coverage.unknown_reason says which). Treat as CLOSED. Do not execute.
 
 ## Freshness
 Every receipt has a 60-second TTL (expires_at). Re-fetch before each decision; never cache a receipt past expires_at.
@@ -16492,7 +16871,9 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 								end:   `${pad2(config.lunchBreak.endHour)}:${pad2(config.lunchBreak.endMinute)}`,
 							}
 							: null,
-						note: 'Times are UTC. lunch_break times are local exchange time (see timezone field).',
+						// L-24: the note ends with what decides current_status now (a holiday by
+						// name, an early close or late open with its time, an unconfirmed window).
+						note: `Times are UTC. lunch_break times are local exchange time (see timezone field). Why current_status is ${getScheduleStatus(mic, now).status}: ${explainScheduleStatus(mic, now, 'present')}`,
 					};
 					return rpcResult({
 						content: [{ type: 'text', text: JSON.stringify(scheduleData) }],
@@ -17816,33 +18197,14 @@ export default {
 					return json({ error: 'FUTURE_DATE', message: 'Cannot reconstruct future state. Use /v5/demo or /v5/status for current state.' }, 400);
 				}
 
-				const config = MARKET_CONFIGS[mic];
 				const { status } = getScheduleStatus(mic, atDate);
 
-				const { weekday, hour, minute, dateStr } = getLocalTimeParts(config.timezone, atDate);
-				const localTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-				const openTime = `${String(config.openHour).padStart(2, '0')}:${String(config.openMinute).padStart(2, '0')}`;
-				const closeTime = `${String(config.closeHour).padStart(2, '0')}:${String(config.closeMinute).padStart(2, '0')}`;
-
-				let reasoning = `${config.name} (${mic}) regular hours ${openTime}-${closeTime} ${config.timezone}.`;
-				reasoning += ` At ${atParam}, local time was ${weekday} ${localTime}.`;
-				if (status === 'OPEN') {
-					reasoning += ` Exchange was within trading hours.`;
-				} else if (status === 'CLOSED') {
-					const weekends = config.weekends ?? ['Sat', 'Sun'];
-					if (weekends.includes(weekday)) {
-						reasoning += ` Exchange was closed (weekend).`;
-					} else {
-						const yearHolidays = config.holidays[String(atDate.getUTCFullYear())] ?? [];
-						if (yearHolidays.includes(dateStr)) {
-							reasoning += ` Exchange was closed (holiday).`;
-						} else {
-							reasoning += ` Exchange was outside trading hours.`;
-						}
-					}
-				} else if (status === 'UNKNOWN') {
-					reasoning += ` Status could not be determined (missing holiday data for this year).`;
-				}
+				// L-24: the explanation names what decided the status (the holiday by
+				// name, an early close or late open with its time, an unconfirmed window,
+				// a missing calendar year, the weekend, the lunch break), not only the
+				// regular hours. Before L-24 it quoted the regular hours and said "outside
+				// trading hours" on a day that closed early.
+				const reasoning = explainScheduleStatus(mic, atDate, 'past', atParam);
 
 				// DST note: check if query is within 30 days of a known DST transition
 				let dstNote: string | null = null;
@@ -17956,7 +18318,8 @@ export default {
 						? { start: `${pad2(config.lunchBreak.startHour)}:${pad2(config.lunchBreak.startMinute)}`, end: `${pad2(config.lunchBreak.endHour)}:${pad2(config.lunchBreak.endMinute)}` }
 						: null,
 					settlement_window:   SETTLEMENT_WINDOWS[mic] ?? null,
-					note:                'Times are UTC. lunch_break times are local exchange time (see timezone field). next_open is null when coverage for the current year is unavailable. settlement_window is informational only (not signed).',
+					// L-24: the note ends with what decides current_status now.
+					note:                `Times are UTC. lunch_break times are local exchange time (see timezone field). next_open is null when coverage for the current year is unavailable. settlement_window is informational only (not signed). Why current_status is ${currentStatus.status}: ${explainScheduleStatus(mic, now, 'present')}`,
 				}));
 			}
 
@@ -21480,7 +21843,7 @@ ${X402_EMAIL_PRICE_LINE} Details at <a href="https://headlessoracle.com/docs/x40
 							check:    'APTS-003',
 							name:     'settlement_window',
 							status:   'pass',
-							evidence: 'Lunch break sessions (XJPX, XHKG, XSHG, XSHE, XSES), early close days, religious holidays (Eid Al-Fitr for XSAU/XDFM), holiday calendars for 2026 at all 28 exchanges across 6 regions, and for 2027 at 22 of them; for the other six (XBOM, XNSE, XBSP, XIST, XSAU, XDFM) no official 2027 calendar had been found by 21 November 2026, so the service answers UNKNOWN for them on 2027 days outside their weekends',
+							evidence: 'Lunch break sessions (XJPX, XHKG, XSHG, XSHE, XSES), early close days, religious holidays (Eid Al-Fitr for XSAU/XDFM), holiday calendars for 2026 at all 28 exchanges across 6 regions, and for 2027 at 26 of them; for the other two (XBOM, XDFM) no official 2027 calendar had been read by 27 December 2026, so the service answers UNKNOWN for them on 2027 days outside their weekends',
 						},
 						{
 							check:    'APTS-004',
