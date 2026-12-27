@@ -14,6 +14,11 @@
 			"what": "L-19 late-open extension: per-date late opens and not-confirmed hours in the engine; KRX year-end holidays and first trading day, B3 Ash Wednesday, NZX abbreviated days and the Saudi Exchange 2027 calendar, read by a Claude Code cloud session on 2026-12-27 in its own browser, and (Saudi Exchange, BSE, DFM, KRX Korean site) read only in the user's own Chrome; no date or time taken from a third-party site",
 			"read_date": "2026-12-27",
 			"code_checked": "src/index.ts at 831e72af9220c90d9963181f32b8453986be2632"
+		},
+		"l19_final": {
+			"what": "L-19 final fail-safe pass: where a venue's hours on a date are not confirmed by the exchange's own source and an error could be a wrong OPEN, the engine answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) for the uncertain part of the day. Read by a Claude Code cloud session in its own browser on 2026-12-27 (Euronext, SGX, CME, JPX, KRX home page; HTML by accessibility snapshot, the JPX PDF by screenshot); JSE's notices were not tried again (they refuse this service's browser)",
+			"read_date": "2026-12-27",
+			"code_checked": "src/index.ts at 1d84eaec7c4aafee7ca9b293dbd8bb43528c50ae"
 		}
 	},
 	"confidence_classes": {
@@ -26,7 +31,9 @@
 		"CHECKED, NO WORDS QUOTED": "the check lists this field as checked against the source and found no difference, without quoting words",
 		"NOT CHECKED": "neither check read a source for this value; it is carried over from 1ce6d80 unchanged and is an open item",
 		"KEPT AS A FULL CLOSURE, NOT APPLIED": "the source contradicts the value but the fix needs a time no source gives; kept, flagged",
-		"DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED": "the date is sourced; the close time is carried over and flagged"
+		"DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED": "the date is sourced; the close time is carried over and flagged",
+		"HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE": "the exchange's own source gives the date (or says the hours change) but not hours that could be read; the engine answers UNKNOWN for the uncertain part of the day rather than risk a wrong OPEN",
+		"DATE OFFICIAL PAGE READ; CLOSE SET BY THE FAIL-SAFE RULE": "the exchange's own page gives the date as a half day but publishes no time; the close used is the earliest the venue's own convention allows, so no minute after it is signed OPEN"
 	},
 	"venues": {
 		"XNYS": {
@@ -1913,33 +1920,33 @@
 						{
 							"date": "2026-12-24",
 							"weekday": "Thu",
-							"close": "14:05",
+							"close": "14:00",
 							"name": "Christmas Eve (half trading day)",
 							"source": {
 								"publisher": "Euronext",
 								"url": "https://www.euronext.com/en/trading/trading-hours-holidays",
 								"page_date": "no date on page",
-								"date_read": "2026-11-21",
-								"how_read": "raw",
-								"quote": "Paris column: 24 Dec \"**Half Trading Day\"; the only 14:05 on the page is for 2021; \"End of year trading hours, including half day trading, will be announced in an end of year appendix\" (appendix not read)",
-								"confidence": "DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED (kept as it was, flagged)",
-								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 227; CALCHECK2_2026-11-21_second-check.md line 108"
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the whole page (2027 table and the 2026 tab)",
+								"quote": "2026 tab, Paris column: \"Thursday 24 December 2026\" \"**Half Trading Day\"; \"**Half Trading Day hours depending on the market are available at\" the client portal \"(for clients, requires login\"; no Paris half-day time on the page, so the close is 14:00, the end of continuous trading on a half day; 14:00-14:05, the closing auction, is not signed OPEN",
+								"confidence": "DATE OFFICIAL PAGE READ; CLOSE SET BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
 							}
 						},
 						{
 							"date": "2026-12-31",
 							"weekday": "Thu",
-							"close": "14:05",
+							"close": "14:00",
 							"name": "New Year's Eve (half trading day)",
 							"source": {
 								"publisher": "Euronext",
 								"url": "https://www.euronext.com/en/trading/trading-hours-holidays",
 								"page_date": "no date on page",
-								"date_read": "2026-11-21",
-								"how_read": "raw",
-								"quote": "Paris column: 31 Dec \"**Half Trading Day\"; the only 14:05 on the page is for 2021; \"End of year trading hours, including half day trading, will be announced in an end of year appendix\" (appendix not read)",
-								"confidence": "DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED (kept as it was, flagged)",
-								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 227; CALCHECK2_2026-11-21_second-check.md line 108"
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the whole page (2027 table and the 2026 tab)",
+								"quote": "2026 tab, Paris column: \"Thursday 31 December 2026\" \"**Half Trading Day\"; \"**Half Trading Day hours depending on the market are available at\" the client portal \"(for clients, requires login\"; no Paris half-day time on the page, so the close is 14:00, the end of continuous trading on a half day; 14:00-14:05, the closing auction, is not signed OPEN",
+								"confidence": "DATE OFFICIAL PAGE READ; CLOSE SET BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
 							}
 						}
 					]
@@ -1996,33 +2003,33 @@
 						{
 							"date": "2027-12-24",
 							"weekday": "Fri",
-							"close": "14:05",
+							"close": "14:00",
 							"name": "Christmas Eve (half trading day)",
 							"source": {
 								"publisher": "Euronext",
 								"url": "https://www.euronext.com/en/trading/trading-hours-holidays",
 								"page_date": "no date on page",
-								"date_read": "2026-11-21",
-								"how_read": "raw",
-								"quote": "the only 14:05 on the page is for 2021; \"End of year trading hours, including half day trading, will be announced in an end of year appendix\" (appendix not read)",
-								"confidence": "DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED (kept as it was, flagged)",
-								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 227; CALCHECK2_2026-11-21_second-check.md line 108"
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the whole page (2027 table and the 2026 tab)",
+								"quote": "2027 table, Paris column: \"Friday 24 December 2027 (Christmas Eve)\" \"*Half Trading Day\"; \"*Half Trading Day hours, which differ depending on the market, are available on the Connect Customer Portal (requires log-in)\"; \"End-of-year trading hours, including half-day trading, will be announced in an end-of-year appendix\". No Paris half-day time on the page, so the close is 14:00, the end of continuous trading on a half day (17:30, the normal close here, is the end of continuous trading); 14:00-14:05, the closing auction, is not signed OPEN",
+								"confidence": "DATE OFFICIAL PAGE READ; CLOSE SET BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
 							}
 						},
 						{
 							"date": "2027-12-31",
 							"weekday": "Fri",
-							"close": "14:05",
+							"close": "14:00",
 							"name": "New Year's Eve (half trading day)",
 							"source": {
 								"publisher": "Euronext",
 								"url": "https://www.euronext.com/en/trading/trading-hours-holidays",
 								"page_date": "no date on page",
-								"date_read": "2026-11-21",
-								"how_read": "raw",
-								"quote": "the only 14:05 on the page is for 2021; \"End of year trading hours, including half day trading, will be announced in an end of year appendix\" (appendix not read)",
-								"confidence": "DATE OFFICIAL PAGE READ; TIME NOT CONFIRMED (kept as it was, flagged)",
-								"check_ref": "CALCHECK_2026-11-21_our-calendars.md line 227; CALCHECK2_2026-11-21_second-check.md line 108"
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the whole page (2027 table and the 2026 tab)",
+								"quote": "2027 table, Paris column: \"Friday 31 December 2027\" \"*Half Trading Day\"; \"*Half Trading Day hours, which differ depending on the market, are available on the Connect Customer Portal (requires log-in)\"; \"End-of-year trading hours, including half-day trading, will be announced in an end-of-year appendix\". No Paris half-day time on the page, so the close is 14:00, the end of continuous trading on a half day (17:30, the normal close here, is the end of continuous trading); 14:00-14:05, the closing auction, is not signed OPEN",
+								"confidence": "DATE OFFICIAL PAGE READ; CLOSE SET BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
 							}
 						}
 					]
@@ -2787,6 +2794,22 @@
 					],
 					"early_closes": [
 						{
+							"date": "2026-02-16",
+							"weekday": "Mon",
+							"close": "12:00",
+							"name": "Eve of Chinese New Year",
+							"source": {
+								"publisher": "Singapore Exchange (SGX), Stock Exchange - Trading page, \"Trading Hours & Opening/Closing Routine\"",
+								"url": "https://www.sgx.com/stock-exchange/trading",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the expanded \"Half-day Trading\" and \"Singapore Public Holidays\" sections",
+								"quote": "\"Half-day trading will take place on the following dates in 2026 & 2027.\" row \"16 Feb 2026 Monday Eve of Chinese New Year\"; Half-day Trading table: \"Trading Open: 09:00am - 12:00pm\" (closing routine 12:00pm to 12:06pm, trade at close to 12:16pm)",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
 							"date": "2026-12-24",
 							"weekday": "Thu",
 							"close": "12:00",
@@ -2943,7 +2966,56 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [
+						{
+							"date": "2027-02-05",
+							"weekday": "Fri",
+							"close": "12:00",
+							"name": "Eve of Chinese New Year",
+							"source": {
+								"publisher": "Singapore Exchange (SGX), Stock Exchange - Trading page, \"Trading Hours & Opening/Closing Routine\"",
+								"url": "https://www.sgx.com/stock-exchange/trading",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the expanded \"Half-day Trading\" and \"Singapore Public Holidays\" sections",
+								"quote": "\"Half-day trading will take place on the following dates in 2026 & 2027.\" row \"5 Feb 2027 Friday Eve of Chinese New Year\"; Half-day Trading table: \"Trading Open: 09:00am - 12:00pm\" (closing routine 12:00pm to 12:06pm, trade at close to 12:16pm)",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-24",
+							"weekday": "Fri",
+							"close": "12:00",
+							"name": "Eve of Christmas",
+							"source": {
+								"publisher": "Singapore Exchange (SGX), Stock Exchange - Trading page, \"Trading Hours & Opening/Closing Routine\"",
+								"url": "https://www.sgx.com/stock-exchange/trading",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the expanded \"Half-day Trading\" and \"Singapore Public Holidays\" sections",
+								"quote": "\"Half-day trading will take place on the following dates in 2026 & 2027.\" row \"24 Dec 2027 Friday Eve of Christmas\"; Half-day Trading table: \"Trading Open: 09:00am - 12:00pm\" (closing routine 12:00pm to 12:06pm, trade at close to 12:16pm)",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-31",
+							"weekday": "Fri",
+							"close": "12:00",
+							"name": "Eve of New Year",
+							"source": {
+								"publisher": "Singapore Exchange (SGX), Stock Exchange - Trading page, \"Trading Hours & Opening/Closing Routine\"",
+								"url": "https://www.sgx.com/stock-exchange/trading",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the expanded \"Half-day Trading\" and \"Singapore Public Holidays\" sections",
+								"quote": "\"Half-day trading will take place on the following dates in 2026 & 2027.\" row \"31 Dec 2027 Friday Eve of New Year\"; Half-day Trading table: \"Trading Open: 09:00am - 12:00pm\" (closing routine 12:00pm to 12:06pm, trade at close to 12:16pm)",
+								"confidence": "OFFICIAL PAGE READ",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -6294,7 +6366,24 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"hours_unconfirmed": [
+						{
+							"date": "2026-12-31",
+							"weekday": "Thu",
+							"name": "New Year's Eve: early close, time not confirmed by JSE",
+							"source": {
+								"publisher": "JSE Limited (Johannesburg Stock Exchange)",
+								"url": "https://www.jse.co.za/services/jse-market-communications",
+								"page_date": "not readable: the page refuses this service's browser",
+								"date_read": "2026-12-27",
+								"how_read": "not read: JSE's market-communications pages and client portal answered \"Your request was blocked\" to this session's browser on 2026-12-27 (about 09:17Z, L-19 late-open read); not tried again by any other route",
+								"quote": "no JSE notice read for 31 Dec 2026. JSE closed at 12:00 on 24 and 31 Dec in earlier years (a 2025 secondary note, check of 2026-11-21); JSE's own home-page index tiles showed a last update of 24.12.2026 12:06 (L-19 late-open read). Neither is JSE's notice of the time, so the day answers UNKNOWN",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						}
+					]
 				},
 				"2027": {
 					"holidays": [
@@ -6449,7 +6538,39 @@
 							}
 						}
 					],
-					"early_closes": []
+					"early_closes": [],
+					"hours_unconfirmed": [
+						{
+							"date": "2027-12-24",
+							"weekday": "Fri",
+							"name": "Christmas Eve: early close expected, time not confirmed by JSE",
+							"source": {
+								"publisher": "JSE Limited (Johannesburg Stock Exchange)",
+								"url": "https://www.jse.co.za/services/jse-market-communications",
+								"page_date": "not readable: the page refuses this service's browser",
+								"date_read": "2026-12-27",
+								"how_read": "not read: JSE's market-communications pages and client portal answered \"Your request was blocked\" to this session's browser on 2026-12-27 (about 09:17Z, L-19 late-open read); not tried again by any other route",
+								"quote": "no JSE notice read for 24 Dec 2027. JSE closed at 12:00 on 24 and 31 Dec in earlier years (a 2025 secondary note, check of 2026-11-21); JSE's own home-page index tiles showed a last update of 24.12.2026 12:06 (L-19 late-open read). Neither is JSE's notice of the time, so the day answers UNKNOWN",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-31",
+							"weekday": "Fri",
+							"name": "New Year's Eve: early close expected, time not confirmed by JSE",
+							"source": {
+								"publisher": "JSE Limited (Johannesburg Stock Exchange)",
+								"url": "https://www.jse.co.za/services/jse-market-communications",
+								"page_date": "not readable: the page refuses this service's browser",
+								"date_read": "2026-12-27",
+								"how_read": "not read: JSE's market-communications pages and client portal answered \"Your request was blocked\" to this session's browser on 2026-12-27 (about 09:17Z, L-19 late-open read); not tried again by any other route",
+								"quote": "no JSE notice read for 31 Dec 2027. JSE closed at 12:00 on 24 and 31 Dec in earlier years (a 2025 secondary note, check of 2026-11-21); JSE's own home-page index tiles showed a last update of 24.12.2026 12:06 (L-19 late-open read). Neither is JSE's notice of the time, so the day answers UNKNOWN",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -10910,7 +11031,217 @@
 						}
 					],
 					"early_closes": [],
-					"special_sessions": []
+					"special_sessions": [],
+					"hours_unconfirmed": [
+						{
+							"date": "2027-01-17",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before MLK Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Dr. Martin Luther King, Jr. 17- 19 January 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-02-14",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Presidents' Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Presidents Day 14 - 16 February 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-25",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Good Friday: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-26",
+							"weekday": "Fri",
+							"to": "16:00",
+							"name": "Good Friday (not a full closure here): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-28",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "Sunday evening that ends the Good Friday period: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-05-30",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Memorial Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Memorial Day 30 May - 1 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-06-17",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Juneteenth: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Juneteenth 17 - 18 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-06-18",
+							"weekday": "Fri",
+							"to": "16:00",
+							"name": "Juneteenth (not a full closure here): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Juneteenth 17 - 18 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-07-04",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Independence Day (observed Mon 5 Jul): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Independence Day 4 - 6 July 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-09-05",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Labor Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Labor Day 5 - 7 September 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-11-24",
+							"weekday": "Wed",
+							"from": "17:00",
+							"name": "evening before Thanksgiving: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Thanksgiving 24 - 26 November 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-23",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Christmas (observed Fri 24 Dec): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Christmas 24 - 26 December 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-26",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "Sunday evening that ends the Christmas period: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Christmas 24 - 26 December 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -11298,7 +11629,217 @@
 						}
 					],
 					"early_closes": [],
-					"special_sessions": []
+					"special_sessions": [],
+					"hours_unconfirmed": [
+						{
+							"date": "2027-01-17",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before MLK Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Dr. Martin Luther King, Jr. 17- 19 January 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-02-14",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Presidents' Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Presidents Day 14 - 16 February 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-25",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Good Friday: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-26",
+							"weekday": "Fri",
+							"to": "16:00",
+							"name": "Good Friday (not a full closure here): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-03-28",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "Sunday evening that ends the Good Friday period: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Good Friday 26 -28 March 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-05-30",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Memorial Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Memorial Day 30 May - 1 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-06-17",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Juneteenth: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Juneteenth 17 - 18 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-06-18",
+							"weekday": "Fri",
+							"to": "16:00",
+							"name": "Juneteenth (not a full closure here): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Juneteenth 17 - 18 June 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-07-04",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Independence Day (observed Mon 5 Jul): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Independence Day 4 - 6 July 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-09-05",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "evening before Labor Day: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Labor Day 5 - 7 September 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-11-24",
+							"weekday": "Wed",
+							"from": "17:00",
+							"name": "evening before Thanksgiving: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Thanksgiving 24 - 26 November 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-23",
+							"weekday": "Thu",
+							"from": "17:00",
+							"name": "evening before Christmas (observed Fri 24 Dec): CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Christmas 24 - 26 December 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						},
+						{
+							"date": "2027-12-26",
+							"weekday": "Sun",
+							"from": "17:00",
+							"name": "Sunday evening that ends the Christmas period: CME's 2027 holiday hours not yet finalized",
+							"source": {
+								"publisher": "CME Group, \"CME Group Holiday and Trading Hours\", 2027 CME Globex Trading Schedule",
+								"url": "https://www.cmegroup.com/trading-hours.html",
+								"page_date": "no date on page",
+								"date_read": "2026-12-27",
+								"how_read": "cloud browser, accessibility snapshot of the 2027 CME Globex Trading Schedule table and its note (the per-holiday notes did not open)",
+								"quote": "row \"Christmas 24 - 26 December 2027 Holiday Schedule\"; \"*Note: This schedule is subject to change. Trading hours are usually finalized approximately two weeks prior to the holiday.\"",
+								"confidence": "HOURS NOT CONFIRMED BY THE EXCHANGE: UNKNOWN BY THE FAIL-SAFE RULE",
+								"check_ref": "L-19 final fail-safe pass of 2026-12-27 (headless-oracle-v5 PR #63 and ho-loop/dreaming-repair/L-19_CALENDARS_REPORT.md, top)"
+							}
+						}
+					]
 				}
 			}
 		},
@@ -11402,15 +11943,15 @@
 		}
 	},
 	"open_items": [
-		"XCBT, XNYM: no early-close time or holiday change applied. The first check's CME times (12:05 CT, 12:00 CT, 12:30 CT) are Trading at Settlement cut-offs, not market closes (second check, claim 3); the CME Globex holiday-hours table could not be read. CME's settlement documents show abbreviated days on 27 Nov (CBOT grains, rates, equity) and 24 Dec 2026 (all groups). Good Friday and Juneteenth 2026/2027 treatment unresolved (first check line 285). Engine edges flagged by the second check (A4): Thu 26 Nov evening reopen reads CLOSED (the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so all of Fri 27 Nov too); Thu 24 and 31 Dec from 17:00 CT read OPEN. None of this is changed here.",
+		"XCBT, XNYM: no early-close time or holiday change applied. The first check's CME times (12:05 CT, 12:00 CT, 12:30 CT) are Trading at Settlement cut-offs, not market closes (second check, claim 3); the CME Globex holiday-hours table could not be read. CME's settlement documents show abbreviated days on 27 Nov (CBOT grains, rates, equity) and 24 Dec 2026 (all groups). Good Friday and Juneteenth 2026/2027 treatment unresolved (first check line 285). Engine edges flagged by the second check (A4): Thu 26 Nov evening reopen reads CLOSED (the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so all of Fri 27 Nov too); Thu 24 and 31 Dec from 17:00 CT read OPEN. None of this is changed here. L-19 final pass (2026-12-27): for 2027, every evening session before a CME holiday, Good Friday and Juneteenth to 16:00 CT, and the Sunday evenings that end the Good Friday and Christmas periods answer UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) until CME's table for each is read (see hours_unconfirmed in XCBT and XNYM 2027).",
 		"XKRX 31 Dec 2026: not listed. KRX had not announced its 2026 year-end closure on any page read (expected from practice in 2024 and 2025, announced 17 and 18 Dec). Also 31 Dec 2027 not listed. L-19 (2026-12-27): resolved. KRX's own holiday table lists 2026-12-31 and 2027-12-31 as \"End of Year Holiday\"; both are now holidays.",
 		"XDFM Friday 4 Dec 2026 now reads OPEN. Under the old Friday and Saturday weekend it read CLOSED; the weekend correction (ruling R4) is what changed it. The day is unresolved: DFM circular 12/2025 of 29/12/2025 does not list it, while UAE public-sector notices give 2 to 4 Dec. In 2025 DFM announced its National Day closure late, in a separate notice: the record shows a Mondo Visione item dated 26/11/2025 (C2 line 41: holiday from Monday 1 December 2025, trading resuming Wednesday 3 December 2025) and DFM circular 11/2025, dated Nov 28, 2025 on DFM's circulars list; whether these are one notice or two is not established. Someone must read DFM's circulars list (https://www.dfm.ae/the-exchange/regulation/circulars) between 26 Nov and 1 Dec 2026, and patch the data if a notice appears; the same applies to 1, 2 and 3 Dec. On 2026-11-21 the newest circular on that list was 12/2026 (New Tick Size Structure, Sep 04, 2026), with no 2026 National Day circular.",
-		"Days in the rest of 2026, and the first days of 2027, on which the data is known or suspected to read OPEN after a real early close, or on a closure. Each needs the item named. XNZE 24 and 31 Dec 2026: the NZX memo says \"Abbreviated Trading\" but gives no close time, so the data reads OPEN to 16:45. XJSE 24 and 31 Dec 2026: no 2026 JSE notice could be read (only a 2025 note of a 12:00 close), so the data reads OPEN to 17:00. XKRX 31 Dec 2026: the year-end closure is not yet announced (expected about 17 or 18 Dec), so the data reads OPEN. XKRX Mon 4 Jan 2027: the regular session is expected to open at 10:00, as on the first trading day of earlier years; the data reads OPEN from 09:00, and the engine has no field for a one-day change of hours. CME (XCBT, XNYM): the abbreviated session of Thu 24 Dec 2026 has no close time, because the Globex holiday-hours table could not be read, so the data reads OPEN to 16:00 CT; the evenings of Thu 24 and Thu 31 Dec from 17:00 CT to midnight also read OPEN although the next day is a listed holiday. In the other direction, the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so Fri 27 Nov, an abbreviated CME trading day, reads CLOSED all day. All of these need CME's table. L-19 (2026-12-27): XKRX 31 Dec 2026 is now a holiday (KRX table); XNZE 24 and 31 Dec 2026 now close at 13:30 (NZX announcement 484967); XKRX Mon 4 Jan 2027 now answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) because KRX says the hours change that day but the attached file with the hours could not be read. XJSE 24 and 31 Dec 2026 and CME are unchanged.",
+		"Days in the rest of 2026, and the first days of 2027, on which the data is known or suspected to read OPEN after a real early close, or on a closure. Each needs the item named. XNZE 24 and 31 Dec 2026: the NZX memo says \"Abbreviated Trading\" but gives no close time, so the data reads OPEN to 16:45. XJSE 24 and 31 Dec 2026: no 2026 JSE notice could be read (only a 2025 note of a 12:00 close), so the data reads OPEN to 17:00. XKRX 31 Dec 2026: the year-end closure is not yet announced (expected about 17 or 18 Dec), so the data reads OPEN. XKRX Mon 4 Jan 2027: the regular session is expected to open at 10:00, as on the first trading day of earlier years; the data reads OPEN from 09:00, and the engine has no field for a one-day change of hours. CME (XCBT, XNYM): the abbreviated session of Thu 24 Dec 2026 has no close time, because the Globex holiday-hours table could not be read, so the data reads OPEN to 16:00 CT; the evenings of Thu 24 and Thu 31 Dec from 17:00 CT to midnight also read OPEN although the next day is a listed holiday. In the other direction, the data reads CLOSED from 00:00 CT Thu 26 Nov to 17:00 CT Sun 29 Nov, so Fri 27 Nov, an abbreviated CME trading day, reads CLOSED all day. All of these need CME's table. L-19 (2026-12-27): XKRX 31 Dec 2026 is now a holiday (KRX table); XNZE 24 and 31 Dec 2026 now close at 13:30 (NZX announcement 484967); XKRX Mon 4 Jan 2027 now answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) because KRX says the hours change that day but the attached file with the hours could not be read. XJSE 24 and 31 Dec 2026 and CME are unchanged. L-19 final pass (2026-12-27): XJSE 31 Dec 2026 now answers UNKNOWN all day (HOURS_NOT_CONFIRMED_FOR_DATE); 24 Dec 2026 is past and keeps its OPEN-to-17:00 reading in historical answers.",
 		"The timezone of each venue is not in this file and is not compared by the agreement test (test/b498_calendar_sources.spec.ts). A changed timezone in MARKET_CONFIGS would not be caught.",
-		"Early-close times that no 2026 exchange source read by the checks gives, not applied: XNZE 24 and 31 Dec 2026 (NZX memo says \"Abbreviated Trading\", no time); XJSE 24 and 31 Dec 2026 (only a 2025 Old Mutual note of 12:00); XPAR 14:05 on 24/31 Dec 2026 and 2027 kept as it was and flagged (Euronext says the times are in an end-of-year appendix, not read); XMIL 24 and 31 Dec 2027 kept as full closures (Euronext: half trading day, no time published).",
+		"Early-close times that no 2026 exchange source read by the checks gives, not applied: XNZE 24 and 31 Dec 2026 (NZX memo says \"Abbreviated Trading\", no time); XJSE 24 and 31 Dec 2026 (only a 2025 Old Mutual note of 12:00); XPAR 14:05 on 24/31 Dec 2026 and 2027 kept as it was and flagged (Euronext says the times are in an end-of-year appendix, not read); XMIL 24 and 31 Dec 2027 kept as full closures (Euronext: half trading day, no time published). L-19 final pass (2026-12-27): XPAR half days now close at 14:00 (Euronext's public page gives no Paris time; 14:00 is the end of continuous trading); XJSE 31 Dec 2026, 24 and 31 Dec 2027 answer UNKNOWN all day; XMIL 24 and 31 Dec 2027 stay full closures (Euronext's 2027 table: \"*Half Trading Day, No TAH\", no time; the safe direction).",
 		"Per-date session-hour shifts the engine has no field for, not applied: XKRX 2 Jan 2026 (regular session opened 10:00) and 19 Nov 2026 (CSAT day, 10:00 to 16:30); XBSP 18 Feb 2026 (Ash Wednesday, trading from 13:00). Indian Muhurat session on Sunday 8 Nov 2026 (XNSE, XBOM): not modelled. They belong in the 2026 errata, which is not part of this change. L-19 (2026-12-27): XBSP 18 Feb 2026 now opens at 13:00 (late open, B3's 2026 calendar). XKRX 2 Jan 2026 and 19 Nov 2026 and the 8 Nov 2026 Muhurat session remain unmodelled (past).",
 		"XBOM 15 Jan 2026: unresolved (NSE closed for the Maharashtra municipal election; the BSE sources read do not list it). Not listed for XBOM.",
-		"XSES 16 Feb 2026 early close (Syfe only, one source, not confirmed by the second check): not applied. SGX 2027 early closes: not found on any page read; none listed.",
+		"XSES 16 Feb 2026 early close (Syfe only, one source, not confirmed by the second check): not applied. SGX 2027 early closes: not found on any page read; none listed. L-19 final pass (2026-12-27): resolved. SGX's own trading page lists the 2026 and 2027 half days (16 Feb 2026, 24 and 31 Dec 2026, 5 Feb 2027, 24 and 31 Dec 2027) with a 09:00-12:00 trading phase; all six are early closes at 12:00.",
 		"XSAU 22 Feb 2026 Founding Day: kept as it was, NOT CHECKED (first check line 174 could not fetch the Tadawul notice). L-19 (2026-12-27): confirmed by the Saudi Exchange Holiday Calendar (\"22/02/2026 Founding Day of Saudi Arabia is on 22/02/2026.\").",
 		"XLON 2026 dates before 31 Aug (1 Jan, 3 Apr, 6 Apr, 4 May, 25 May): kept unchanged, NOT CHECKED (the LSE page read starts at 31 Aug 2026).",
 		"Hours not checked by either check, carried over unchanged: XBSP, XIST, XJSE, XNZE, XSWX, XMIL, XBOM, XNSE, XSHE, XPAR, XCBT, XNYM. XCBO normal close 16:15 is the index-option close; equity options close 16:00 (noted by both checks, not changed).",
@@ -11419,12 +11960,17 @@
 		"XDFM 2 and 3 Mar 2026, a fact and not a calendar entry: trading on DFM was suspended on both days by an unscheduled closure. DFM Circular No 03/2026 \"Market closure\" (Issuance Date 01/03/2026; https://assets.dfm.ae/docs/default-source/circulars/dfm/03-2026-market-closure-final-e.pdf, raw PDF) says: \"DFM confirms that trading on the Dubai Financial Market will be suspended effective Monday, 2 March 2026 and on Tuesday 3 March 2026, in line with the Authority’s decision.\" DFM Circular No 05/2026 \"Resumption of Trading\" (Issuance Date 03/03/2026; https://assets.dfm.ae/docs/default-source/circulars/05-2026-resumption-of-trading-english.pdf, raw PDF) says: \"DFM announces the resumption of trading on the Dubai Financial Market on Wednesday, 4 March 2026.\" A schedule calendar cannot foresee such a closure, and XDFM was not yet in the code then (it was added on 17 Mar 2026).",
 		"Served text outside MARKET_CONFIGS described XDFM as having a Fri/Sat weekend and a 14:00 close, and XSES as having no lunch break, at 1ce6d80 (src/index.ts about lines 9495, 9593-9594, 11732, 21402 there). B-498 (1) changes data only; the served text is corrected in a separate commit. Not corrected by B-498 and still contradicting MARKET_CONFIGS in /llms-full.txt: XBSP close 17:00 (data 17:55), XMIL close 17:30 (data 17:35), XCBT and XNYM weekend Sat/Sun (data Sat, Sunday opening 17:00 CT); and the /v5/changelog 5.0 line \"Fri/Sat for XSAU, XDFM\". The XCBO timezone in /llms-full.txt (America/Chicago, against America/New_York in the data) was made to agree with the code in the served-text commit; neither check gives a time zone from Cboe's own hours page (first check line 266 and second check line 20 quote \"9:30 a.m. 4:15 p.m.\" with no zone), and the Eastern-time wording in the checks' Cboe material concerns early-close times only: the FX News Group report quoted at second check line 20 (\"RTH for these options will end at 1:00 p.m. ET\") and the second check's own summary at line 21.",
 		"XDFM 2026: DFM's own per-holiday circulars were read on 2026-11-21 (raw PDFs from assets.dfm.ae; neither check had read them). 06/2026 (17/03/2026) confirms 19 and 20 Mar. 08/2026 (19/05/2026) confirms 26 to 29 May. 09/2026 (11/06/2026) gives the New Hijri Year closure as Monday 15 Jun, with work resuming Tuesday 16 Jun, so 16 Jun was replaced by 15 Jun. 11/2026 (24/08/2026) gives the Prophet's Birthday closure as Friday 28 Aug, resuming Monday 31 Aug, so 25 Aug was replaced by 28 Aug. The later official circular decides.",
-		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read.",
+		"B-499 (draft of 2026-11-25, not yet live): XCBT (CME Interest Rates and Equities) and XNYM (CME Energy and Metals) take per-date session windows (special_sessions) for 26 and 27 Nov, 24 and 31 Dec 2026, from CME's Globex holiday table read on 2026-11-24, and every other date answers as before (no general rule for the evening before a holiday). This supersedes, for those four dates, the CME parts of the first and fourth items above. Still open: the block-to-column assignment of the page text is an interpretation; the Holiday Notes documents were not read; no 2027 CME holiday table has been read (CME finalizes hours about two weeks before each holiday), so 2027 holidays stay full closures and their evenings before answer as before B-499 (for example Sun 17 Jan 2027 from 17:00 CT before MLK Day reads OPEN, and all of Mon 18 Jan reads CLOSED) until CME's table for each is read. L-19 final pass (2026-12-27): CME's page now shows a 2027 CME Globex Trading Schedule listing the 2027 holiday periods (MLK 17-19 Jan, Presidents 14-16 Feb, Good Friday 26-28 Mar, Memorial 30 May-1 Jun, Juneteenth 17-18 Jun, Independence 4-6 Jul, Labor 5-7 Sep, Thanksgiving 24-26 Nov, Christmas 24-26 Dec, \"New Year's Eve 31 December 2027 Markets Open\"), with the note that hours are usually finalized about two weeks before each holiday. The evenings before, and Good Friday and Juneteenth, now answer UNKNOWN for the uncertain part; settle each about two weeks before it (first: MLK Day, by Sun 3 Jan 2027). The Tuesday after a Monday holiday reads CLOSED to 17:00 CT and the Friday after Thanksgiving reads CLOSED all day (both the safe direction).",
 		"L-19 (2026-12-27): XNSE Friday 29 Oct 2027 is a trading holiday (Diwali Laxmi Pujan) on which NSE holds Muhurat Trading; the circular says \"Timings of Muhurat Trading shall be notified subsequently.\" The day is listed as a holiday, so the engine reads CLOSED during the Muhurat session too. Add the session when NSE publishes its time (a non-overnight venue cannot take special_sessions today; see the next item). L-19 late-open extension (2026-12-27): kept CLOSED on purpose. NSE's circular lists the day as a trading holiday, so the regular session does not run; the Muhurat session's time is unpublished, so it cannot be modelled, and the engine never answers OPEN for it. When NSE publishes the time, add the session (a late open plus early close, or a holiday-day window).",
 		"L-19 (2026-12-27): XBSP Wednesday 10 Feb 2027 (Ash Wednesday) opens at 13:00 (\"A negociação e o registro terão início às 13h\", B3 Calendário do mercado 2027). The engine has no field for a one-day late open, so the data reads OPEN from 10:00 that day, as on 18 Feb 2026 (item above). A per-date late-open field (or special_sessions allowed on non-overnight venues) would fix both, and XKRX's first-trading-day opens. L-19 late-open extension (2026-12-27): resolved. The engine now has per-date late opens (lateOpens); 10 Feb 2027 and 18 Feb 2026 open at 13:00.",
 		"L-19 (2026-12-27): XIST half-day close. The 2027 half days (8 Mar, 28 Oct) close at 12:30, the end of continuous trading on half days on Borsa Istanbul's equity-market trading-hours page, consistent with the 18:00 normal close (the end of continuous trading on normal days). The 2026 half days keep 13:00 from the 2026 holidays table (\"Until 13:00\"); on that reading they read OPEN 12:30 to 13:00 when only the closing auction (to 12:35) and closing-price trades (to 12:40) ran. All three 2026 dates are past; not changed here.",
 		"L-19 late-open extension (2026-12-27): XKRX Monday 4 Jan 2027 answers UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE) all day. KRX's English home page says trading hours are \"temporarily adjusted\" that day and points to an attached file; the file downloads instead of opening, and KRX's Korean site refuses this session and the user's Chrome. To fix: read the attached file on https://global.krx.co.kr/main/main.jsp (the year-end banner) and replace the hoursUnconfirmed entry with a late open (lateOpens) at the time it gives, with its source. Korean news reports (not used here) say 10:00.",
 		"L-19 late-open extension (2026-12-27): XNZE 24 and 31 Dec 2027 answer UNKNOWN (HOURS_NOT_CONFIRMED_FOR_DATE): NZX lists them as abbreviated trading with no time. Replace with early closes when NZX publishes the 2027 time.",
-		"L-19 late-open extension (2026-12-27): XJSE 24 and 31 Dec 2026: still no JSE 2026 notice read (clientportal.jse.co.za and jse.co.za/services pages refuse this session's browser with \"Your request was blocked\"), so 31 Dec 2026 still reads OPEN to 17:00. JSE's own index tiles showed a last update of 24.12.2026 12:06, which suggests a 12:00 close, but that is not a notice."
+		"L-19 late-open extension (2026-12-27): XJSE 24 and 31 Dec 2026: still no JSE 2026 notice read (clientportal.jse.co.za and jse.co.za/services pages refuse this session's browser with \"Your request was blocked\"), so 31 Dec 2026 still reads OPEN to 17:00. JSE's own index tiles showed a last update of 24.12.2026 12:06, which suggests a 12:00 close, but that is not a notice. L-19 final pass (2026-12-27): 31 Dec 2026 now answers UNKNOWN all day (HOURS_NOT_CONFIRMED_FOR_DATE), and so do 24 and 31 Dec 2027. Settle by reading JSE's own notice: 31 Dec 2026 before the day; 2027 by Dec 2027.",
+		"L-19 final pass (2026-12-27): XKRX college-entrance exam (CSAT) day 2027. KRX opens the regular session at 10:00 and closes at 16:30 on CSAT day (19 Nov 2026 was one; past, not modelled). The 2027 CSAT date is not set on any page read here, so nothing is listed and the day would read OPEN from 09:00. Settle by Oct 2027: when the date is announced, add a late open (10:00) with KRX's own notice, or hours not confirmed until KRX's notice is read. No date is invented here.",
+		"L-19 final pass (2026-12-27): XKRX Monday 4 Jan 2027 stays UNKNOWN all day (HOURS_NOT_CONFIRMED_FOR_DATE). KRX's home-page banner was read again; its attached file still downloads instead of opening in this browser, and KRX's Korean site refuses this session. A news report's 10:00-15:30 is not used. Settle before Mon 4 Jan 2027 00:00 UTC if someone reads KRX's attachment.",
+		"L-19 final pass (2026-12-27): XJPX Monday 4 Jan 2027 (first trading day, \"Daihakkai\") checked on JPX's own pages: the trading-hours page gives only the normal sessions (\"Morning session is from 9:00 am to 11:30 am, while afternoon session is from 12:30 pm to 3:30 pm\"; holidays \"From January 1 to January 3\" and \"December 31\"), and JPX's \"Transition of trading hours and holidays\" PDF says half-day trading on the first and last trading days of the year was \"Abolished\" from Dec. 30, 2009. So 4 Jan 2027 is a normal day here (OPEN 09:00-11:30 and 12:30-15:30), unchanged and tested.",
+		"L-19 final pass (2026-12-27): XCBT, XNYM Friday 31 Dec 2027: CME's 2027 table says \"New Year's Eve 31 December 2027 Markets Open\" with no hours; read as a normal day (OPEN to 16:00 CT; the evening is closed for the weekend). Settle by mid-Dec 2027 from CME's table for that date; if CME gives an early close, add it.",
+		"L-19 final pass (2026-12-27): XPAR half days close at 14:00 by the fail-safe rule; if Euronext's end-of-year appendix (or its client portal) gives a later close for Paris, move it with that source. Settle 2027's by Dec 2027."
 	]
 }

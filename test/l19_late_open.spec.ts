@@ -182,7 +182,7 @@ describe('L-19: NSE (XNSE) Muhurat on 29 Oct 2027 (time unpublished) is never OP
 });
 
 describe('L-19: the edge-case counter counts late opens with early closes', () => {
-	it('2026: halfDays = 25 early closes before L-19 + 2 NZX abbreviated days + 1 B3 late open = 28', () => {
-		expect(edgeCaseCount(2026).halfDays).toBe(28);
+	it('2026: halfDays = 25 early closes before L-19 + 2 NZX abbreviated days + 1 B3 late open + 1 SGX half day (16 Feb, final pass) = 29', () => {
+		expect(edgeCaseCount(2026).halfDays).toBe(29);
 	});
 });

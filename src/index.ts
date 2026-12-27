@@ -360,8 +360,31 @@ interface LateOpen {
 // than OPEN from a normal open it knows is wrong or a time taken from anywhere
 // else. Replace the entry with a late open or an early close, with its source,
 // once the exchange's notice is read.
+//
+// The final L-19 pass (2026-12-27) made the window explicit: by default the whole
+// local day, otherwise [from, to) in local time, for the uncertain part of a day
+// whose other part is certain (the CME evening session before a 2027 holiday,
+// whose hours CME finalizes about two weeks before it). The service fails safe:
+// where an error could be a wrong OPEN and the exchange's own source does not
+// confirm the hours, the answer is UNKNOWN for the uncertain part (the whole day
+// when the time of an early close or late open is unknown).
 interface UnconfirmedHours {
 	date: string; // YYYY-MM-DD in local exchange timezone
+	fromHour?: number; fromMinute?: number; // start of the uncertain window (default 00:00)
+	toHour?: number; toMinute?: number;     // end of the uncertain window, exclusive (default 24:00)
+}
+
+// L-19: the uncertain window of an entry, in local minutes [from, to).
+function unconfirmedWindow(u: UnconfirmedHours): [number, number] {
+	return [(u.fromHour ?? 0) * 60 + (u.fromMinute ?? 0), (u.toHour ?? 24) * 60 + (u.toMinute ?? 0)];
+}
+// L-19: whether a local date and minute fall inside a not-confirmed window.
+function hoursUnconfirmedAt(config: MarketConfig, dateStr: string, timeMinutes: number): boolean {
+	return (config.hoursUnconfirmed ?? []).some((u) => {
+		if (u.date !== dateStr) return false;
+		const [a, b] = unconfirmedWindow(u);
+		return timeMinutes >= a && timeMinutes < b;
+	});
 }
 
 interface MarketConfig {
@@ -581,11 +604,17 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-03-29', // Easter Monday
 			],
 		},
+		// L-19 final pass (2026-12-27): Euronext's own page lists these as "*Half Trading
+		// Day" for Paris and says the hours are on its client portal (log-in), so no time
+		// is published. The close here is 14:00 (CLOSED from 14:00), not the 14:05 carried
+		// over from 2021: 17:30, the normal close here, is the end of continuous trading,
+		// and on a half day continuous trading ends at 14:00, so 14:00-14:05 (the closing
+		// auction) must not be signed OPEN. Fail safe: a later close only with Euronext's word.
 		halfDays: [
-			{ date: '2026-12-24', closeHour: 14, closeMinute: 5 }, // Christmas Eve (half trading day)
-			{ date: '2026-12-31', closeHour: 14, closeMinute: 5 }, // New Year's Eve (half trading day)
-			{ date: '2027-12-24', closeHour: 14, closeMinute: 5 }, // Christmas Eve (half trading day)
-			{ date: '2027-12-31', closeHour: 14, closeMinute: 5 }, // New Year's Eve (half trading day)
+			{ date: '2026-12-24', closeHour: 14, closeMinute: 0 }, // Christmas Eve (half trading day)
+			{ date: '2026-12-31', closeHour: 14, closeMinute: 0 }, // New Year's Eve (half trading day)
+			{ date: '2027-12-24', closeHour: 14, closeMinute: 0 }, // Christmas Eve (half trading day)
+			{ date: '2027-12-31', closeHour: 14, closeMinute: 0 }, // New Year's Eve (half trading day)
 		],
 	},
 
@@ -675,9 +704,16 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-10-28', // Deepavali
 			],
 		},
+		// L-19 final pass (2026-12-27): SGX's own trading page lists the half days of 2026
+		// and 2027 (Eve of Chinese New Year, of Christmas and of New Year) and gives the
+		// half-day trading phase as "Open: 09:00am - 12:00pm".
 		halfDays: [
+			{ date: '2026-02-16', closeHour: 12, closeMinute: 0 }, // Eve of Chinese New Year (SGX page)
 			{ date: '2026-12-24', closeHour: 12, closeMinute: 0 }, // Christmas Eve
 			{ date: '2026-12-31', closeHour: 12, closeMinute: 0 }, // New Year's Eve
+			{ date: '2027-02-05', closeHour: 12, closeMinute: 0 }, // Eve of Chinese New Year (SGX page)
+			{ date: '2027-12-24', closeHour: 12, closeMinute: 0 }, // Eve of Christmas (SGX page)
+			{ date: '2027-12-31', closeHour: 12, closeMinute: 0 }, // Eve of New Year (SGX page)
 		],
 	},
 
@@ -995,6 +1031,16 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 				'2027-12-27', // Day of Goodwill observed (26 Dec is a Sunday)
 			],
 		},
+		// L-19 final pass (2026-12-27): JSE closes early on New Year's Eve and Christmas
+		// Eve, but no JSE notice giving the time (or confirming any part of the day) could
+		// be read: JSE's market-communications pages refuse this service's browser, and
+		// they are not to be reached another way. Earlier years closed at 12:00 (a 2025
+		// secondary note). Fail safe: UNKNOWN all day until JSE's own notice is read.
+		hoursUnconfirmed: [
+			{ date: '2026-12-31' }, // New Year's Eve: early close, time not confirmed by JSE
+			{ date: '2027-12-24' }, // Christmas Eve: early close expected, time not confirmed by JSE
+			{ date: '2027-12-31' }, // New Year's Eve: early close expected, time not confirmed by JSE
+		],
 	},
 
 	// ── Brazil ─────────────────────────────────────────────────────────────────
@@ -1424,6 +1470,29 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 15 }] }, // close 12:15, no evening session
 			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
 		],
+		// L-19 final pass (2026-12-27): CME's 2027 Globex holiday table (trading-hours page,
+		// read 2026-12-27) lists the 2027 holiday periods but says "Trading hours are
+		// usually finalized approximately two weeks prior to the holiday". Until then the
+		// evening session before each 2027 holiday (from 17:00 CT, which begins the
+		// holiday's trade date) and the days CME lists as holidays that are not full
+		// closures here (Good Friday 26 Mar, Juneteenth 18 Jun, to the 16:00 close) answer
+		// UNKNOWN; also the Sunday evenings that end the Good Friday and Christmas periods.
+		// Replace each with special sessions when CME's table for it is read.
+		hoursUnconfirmed: [
+			{ date: '2027-01-17', fromHour: 17, fromMinute: 0 }, // Sun: evening before MLK Day
+			{ date: '2027-02-14', fromHour: 17, fromMinute: 0 }, // Sun: evening before Presidents' Day
+			{ date: '2027-03-25', fromHour: 17, fromMinute: 0 }, // Thu: evening before Good Friday
+			{ date: '2027-03-26', toHour: 16, toMinute: 0 },     // Fri: Good Friday (in CME's holiday period 26-28 Mar)
+			{ date: '2027-03-28', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Good Friday period
+			{ date: '2027-05-30', fromHour: 17, fromMinute: 0 }, // Sun: evening before Memorial Day
+			{ date: '2027-06-17', fromHour: 17, fromMinute: 0 }, // Thu: evening before Juneteenth
+			{ date: '2027-06-18', toHour: 16, toMinute: 0 },     // Fri: Juneteenth (in CME's holiday period 17-18 Jun)
+			{ date: '2027-07-04', fromHour: 17, fromMinute: 0 }, // Sun: evening before Independence Day (observed)
+			{ date: '2027-09-05', fromHour: 17, fromMinute: 0 }, // Sun: evening before Labor Day
+			{ date: '2027-11-24', fromHour: 17, fromMinute: 0 }, // Wed: evening before Thanksgiving
+			{ date: '2027-12-23', fromHour: 17, fromMinute: 0 }, // Thu: evening before Christmas (observed Fri 24)
+			{ date: '2027-12-26', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Christmas period
+		],
 	},
 
 	// New York Mercantile Exchange (CME Group) — ISO 10383 MIC XNYM
@@ -1465,6 +1534,29 @@ const MARKET_CONFIGS: Record<string, MarketConfig> = {
 			{ date: '2026-11-27', windows: [{ startHour: 0, startMinute: 0, endHour: 13, endMinute: 45 }] }, // close 13:45
 			{ date: '2026-12-24', windows: [{ startHour: 0, startMinute: 0, endHour: 12, endMinute: 45 }] }, // close 12:45, no evening session
 			{ date: '2026-12-31', windows: [{ startHour: 0, startMinute: 0, endHour: 16, endMinute: 0 }] }, // close 16:00, no evening session
+		],
+		// L-19 final pass (2026-12-27): CME's 2027 Globex holiday table (trading-hours page,
+		// read 2026-12-27) lists the 2027 holiday periods but says "Trading hours are
+		// usually finalized approximately two weeks prior to the holiday". Until then the
+		// evening session before each 2027 holiday (from 17:00 CT, which begins the
+		// holiday's trade date) and the days CME lists as holidays that are not full
+		// closures here (Good Friday 26 Mar, Juneteenth 18 Jun, to the 16:00 close) answer
+		// UNKNOWN; also the Sunday evenings that end the Good Friday and Christmas periods.
+		// Replace each with special sessions when CME's table for it is read.
+		hoursUnconfirmed: [
+			{ date: '2027-01-17', fromHour: 17, fromMinute: 0 }, // Sun: evening before MLK Day
+			{ date: '2027-02-14', fromHour: 17, fromMinute: 0 }, // Sun: evening before Presidents' Day
+			{ date: '2027-03-25', fromHour: 17, fromMinute: 0 }, // Thu: evening before Good Friday
+			{ date: '2027-03-26', toHour: 16, toMinute: 0 },     // Fri: Good Friday (in CME's holiday period 26-28 Mar)
+			{ date: '2027-03-28', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Good Friday period
+			{ date: '2027-05-30', fromHour: 17, fromMinute: 0 }, // Sun: evening before Memorial Day
+			{ date: '2027-06-17', fromHour: 17, fromMinute: 0 }, // Thu: evening before Juneteenth
+			{ date: '2027-06-18', toHour: 16, toMinute: 0 },     // Fri: Juneteenth (in CME's holiday period 17-18 Jun)
+			{ date: '2027-07-04', fromHour: 17, fromMinute: 0 }, // Sun: evening before Independence Day (observed)
+			{ date: '2027-09-05', fromHour: 17, fromMinute: 0 }, // Sun: evening before Labor Day
+			{ date: '2027-11-24', fromHour: 17, fromMinute: 0 }, // Wed: evening before Thanksgiving
+			{ date: '2027-12-23', fromHour: 17, fromMinute: 0 }, // Thu: evening before Christmas (observed Fri 24)
+			{ date: '2027-12-26', fromHour: 17, fromMinute: 0 }, // Sun: end of CME's Christmas period
 		],
 	},
 
@@ -2015,14 +2107,16 @@ export function getScheduleDetail(mic: string, now: Date): ScheduleDetail {
 		return { status: 'UNKNOWN', source: 'SYSTEM', reason: 'NO_HOLIDAY_DATA_FOR_YEAR', phase: 'unknown', closure: 'calendar_unavailable' };
 	}
 
-	// L-19: a trading day whose changed hours the exchange announced but we have not
-	// read from its own notice. UNKNOWN all day: OPEN from the normal open would be a
-	// signed answer we know may be wrong. A listed holiday on the same date wins.
-	if (config.hoursUnconfirmed?.some((u) => u.date === dateStr) && !yearHolidays.includes(dateStr)) {
+	const timeMinutes = hour * 60 + minute;
+
+	// L-19: a trading day (or the part of one) whose hours the exchange has not
+	// confirmed in its own source, where an error could be a wrong OPEN. UNKNOWN for
+	// that window (by default the whole day): OPEN from the normal hours would be a
+	// signed answer that may be wrong. A listed holiday on the same date wins.
+	if (hoursUnconfirmedAt(config, dateStr, timeMinutes) && !yearHolidays.includes(dateStr)) {
 		return { status: 'UNKNOWN', source: 'SYSTEM', reason: 'HOURS_NOT_CONFIRMED_FOR_DATE', phase: 'unknown', closure: 'calendar_unavailable' };
 	}
 
-	const timeMinutes = hour * 60 + minute;
 	// L-19: a per-date late open replaces the normal open for that date only.
 	const lateOpen = config.lateOpens?.find((l) => l.date === dateStr);
 	const openMinutes = lateOpen

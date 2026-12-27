@@ -53,11 +53,13 @@ const cases: Case[] = [
 	['XCBT', '2027-01-01T06:00:00Z', 'CLOSED', 'non_trading_day', 'holiday',     "Fri 1 Jan 00:00 CT, New Year's Day (unchanged)"],
 	['XNYM', '2026-12-31T23:00:00Z', 'CLOSED', 'post_close',  'outside_hours',   'Thu 31 Dec 17:00 CT, no evening session'],
 	['XCBT', '2027-01-03T23:00:00Z', 'OPEN',   'regular',     'none',            'Sun 3 Jan 17:00 CT, the week opens (unchanged)'],
-	// A listed holiday with no windows (MLK Day 2027; CME's 2027 table not read): no general
-	// evening rule, so the evening before it and the day itself answer as at 4eef3c95
+	// A listed holiday with no windows (MLK Day 2027): no general evening rule, so the day
+	// itself answers as at 4eef3c95; the evening before it is a not-confirmed window (L-19)
 	['XCBT', '2027-01-17T22:59:00Z', 'CLOSED', 'maintenance', 'scheduled_break', 'Sun 17 Jan 16:59 CT (unchanged)'],
-	['XCBT', '2027-01-17T23:00:00Z', 'OPEN',   'regular',     'none',            'Sun 17 Jan 17:00 CT, the evening before a listed holiday with no windows (unchanged)'],
-	['XNYM', '2027-01-18T05:59:00Z', 'OPEN',   'regular',     'none',            'Sun 17 Jan 23:59 CT, the evening before a listed holiday with no windows (unchanged)'],
+	// L-19 final pass (2026-12-27): CME's 2027 MLK Day hours are not yet finalized, so the
+	// evening before reads UNKNOWN (hours not confirmed) instead of OPEN; 16:59 is unchanged.
+	['XCBT', '2027-01-17T23:00:00Z', 'UNKNOWN', 'unknown',    'calendar_unavailable', 'Sun 17 Jan 17:00 CT, the evening before MLK Day (L-19 final pass: hours not confirmed; was OPEN)'],
+	['XNYM', '2027-01-18T05:59:00Z', 'UNKNOWN', 'unknown',    'calendar_unavailable', 'Sun 17 Jan 23:59 CT, the evening before MLK Day (L-19 final pass: hours not confirmed; was OPEN)'],
 	['XCBT', '2027-01-18T06:00:00Z', 'CLOSED', 'non_trading_day', 'holiday',     'Mon 18 Jan 00:00 CT, MLK Day, a listed holiday (unchanged)'],
 	// An ordinary week (Tue 1 to Sun 6 Dec 2026), both venues the same (unchanged)
 	['XCBT', '2026-12-01T21:59:00Z', 'OPEN',   'regular',     'none',            'Tue 1 Dec 15:59 CT (unchanged)'],

@@ -6584,7 +6584,8 @@ describe('edgeCaseCount()', () => {
 	it('2026: halfDays = sum of all early-close entries', () => {
 		// B-498: XNYS 2 + XNAS 2 + XLON 2 + XPAR 2 + XHKG 3 + XSES 2 + XASX 2 + XIST 3 + XSTO 5 + XCBO 2 = 25
 		// L-19: + XNZE 2 (24 and 31 Dec, 13:30) + XBSP 1 late open (18 Feb) = 28
-		expect(edgeCaseCount(2026).halfDays).toBe(28);
+		// L-19 final pass: + XSES 16 Feb (Eve of Chinese New Year, SGX's own page) = 29
+		expect(edgeCaseCount(2026).halfDays).toBe(29);
 	});
 
 	it('2026: dstTransitions > 8 (original 4 × 2 + new DST exchanges)', () => {
