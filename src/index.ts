@@ -5,6 +5,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { createClient } from '@supabase/supabase-js';
 import { OTS_CALENDARS, submitDigest, proofFromSubmissions, upgradeProof, parseDetachedFile, bitcoinHeights, type OtsUpgradeResult } from './ots';
 import { CHIRINDO_NPM_VERSION } from './chirindo-npm-version';
+import { CALENDAR_DAY_NAMES } from './calendar-day-names';
 // L-12 (R362): one build-aware rule for /record's expected_newest_date and the health check.
 import { recordExpectedNewestDate } from '../scripts/record-check.mjs';
 
@@ -2208,6 +2209,135 @@ export function getScheduleStatus(mic: string, now: Date): MarketStatusResult {
 	return d.status === 'UNKNOWN'
 		? { status: 'UNKNOWN', source: d.source, reason: d.reason }
 		: { status: d.status, source: d.source };
+}
+
+// L-24 (2026-12-27): the plain-text account of what decided a schedule status.
+// Before L-24 /v5/historical quoted only a venue's REGULAR hours and then said
+// "outside trading hours", so on a special day (Euronext Paris closing at 14:00 on
+// 24 Dec) the answer read CLOSED beside hours that seemed to say OPEN, and a model
+// reading it concluded the status was wrong. This names the deciding fact instead:
+// the holiday by name, the early close or late open with its time, the window whose
+// hours the exchange has not confirmed and why, the missing calendar year, the
+// weekend, the lunch break, the special-hours windows of an overnight venue. It
+// reads getScheduleDetail's own answer and the same calendar entries, so it cannot
+// explain a status the engine did not give. Names come from data/calendar-sources.json
+// through src/calendar-day-names.ts. Wording only: unsigned, and no status changes.
+export function explainScheduleStatus(mic: string, at: Date, tense: 'past' | 'present' = 'past', atLabel?: string): string {
+	const P = tense === 'past';
+	const was = P ? 'was' : 'is';
+	const config = MARKET_CONFIGS[mic];
+	if (!config) return `${mic} is not a supported exchange, so the status ${was} UNKNOWN. Treat UNKNOWN as CLOSED.`;
+	const d = getScheduleDetail(mic, at);
+	const name = config.name;
+	const tz = config.timezone;
+	const hm = (h: number, m: number) => `${pad2(h)}:${pad2(m)}`;
+	const regOpen = hm(config.openHour, config.openMinute);
+	const regClose = hm(config.closeHour, config.closeMinute);
+	if (config.alwaysOpen) return `${name} (${mic}) trades around the clock, every day, with no holiday calendar, so it ${was} open.`;
+
+	const { weekday, year, dateStr, hour, minute } = getLocalTimeParts(tz, at);
+	const localTime = hm(hour, minute);
+	const head = `${name} (${mic}). At ${atLabel ?? at.toISOString()}, local time ${was} ${weekday} ${dateStr} ${localTime} ${tz}.`;
+	const say = (s: string) => `${head} ${s}`;
+	const names = CALENDAR_DAY_NAMES[mic]?.[dateStr] ?? {};
+	const named = (n: string | undefined) => (n ? ` (${n})` : '');
+	const unknownTail = ` Treat UNKNOWN as CLOSED.`;
+	const lunch = config.lunchBreak
+		? `${hm(config.lunchBreak.startHour, config.lunchBreak.startMinute)}-${hm(config.lunchBreak.endHour, config.lunchBreak.endMinute)}`
+		: null;
+	const regularHours = config.overnightSession
+		? `its regular session runs from ${regOpen} to ${regClose} the next day, with a daily break ${regClose}-${regOpen} ${tz}`
+		: `its regular hours are ${regOpen}-${regClose} ${tz}${lunch ? `, with a lunch break ${lunch}` : ''}`;
+
+	if (d.closure === 'weekend') {
+		const weekends = config.weekends ?? ['Sat', 'Sun'];
+		return say(`${weekday} is a weekend day at this exchange (its weekend is ${weekends.join(' and ')}), so it ${was} closed all day.`);
+	}
+	if (d.status === 'UNKNOWN' && d.reason === 'NO_HOLIDAY_DATA_FOR_YEAR') {
+		return say(`No ${year} holiday calendar is loaded for this exchange (missing holiday data for this year), so the status ${was} UNKNOWN: without it a holiday or changed hours on ${dateStr} cannot be ruled out.${unknownTail}`);
+	}
+	if (d.status === 'UNKNOWN' && d.reason === 'HOURS_NOT_CONFIRMED_FOR_DATE') {
+		const minutes = hour * 60 + minute;
+		const u = (config.hoursUnconfirmed ?? []).find((x) => {
+			if (x.date !== dateStr) return false;
+			const [a, b] = unconfirmedWindow(x);
+			return minutes >= a && minutes < b;
+		});
+		let window = 'the whole local day';
+		if (u) {
+			const [a, b] = unconfirmedWindow(u);
+			const t = (m: number) => hm(Math.floor(m / 60), m % 60);
+			if (a > 0 && b < 1440) window = `${t(a)}-${t(b)} local time`;
+			else if (a > 0) window = `${t(a)} local time to the end of the day`;
+			else if (b < 1440) window = `the start of the day to ${t(b)} local time`;
+		}
+		return say(`The hours on ${dateStr} differ from the regular hours${named(names.hours_unconfirmed)}, but the new hours are not confirmed by the exchange's own published source. They are unconfirmed for ${window}, and ${localTime} falls in that window, so the status ${was} UNKNOWN rather than an OPEN or CLOSED read from the regular hours (${regularHours}).${unknownTail}`);
+	}
+	if (d.status === 'UNKNOWN') {
+		return say(`The status ${was} UNKNOWN (${d.reason}).${unknownTail}`);
+	}
+
+	// B-499: an overnight venue's per-date windows decide the date alone.
+	const special = config.specialSessions?.find((s) => s.date === dateStr);
+	if (special) {
+		const windows = special.windows.map((w) => `${hm(w.startHour, w.startMinute)}-${w.endHour === 24 ? '24:00' : hm(w.endHour, w.endMinute)}`);
+		const set = windows.length ? `trading only ${windows.join(' and ')} ${tz}` : 'no trading';
+		const intro = `${dateStr} ${P ? 'had' : 'has'} special holiday hours at this exchange${named(names.special_session)}: ${set}, in place of the regular session (${regularHours}).`;
+		if (d.status === 'OPEN') return say(`${intro} ${localTime} falls inside those hours, so it ${was} open.`);
+		if (d.closure === 'early_close') {
+			const last = windows[windows.length - 1]?.split('-')[1];
+			return say(`${intro} Trading ${P ? 'ended' : 'ends'} early, at ${last}, and ${localTime} ${was} after that, so it ${was} closed.`);
+		}
+		if (d.phase === 'pre_open') return say(`${intro} ${localTime} ${was} before those hours began, so it ${was} closed.`);
+		return say(`${intro} ${localTime} falls outside those hours, so it ${was} closed.`);
+	}
+
+	if (d.closure === 'holiday') {
+		return say(`${dateStr} ${was} an exchange holiday${named(names.holiday)}, so it ${was} closed all day.`);
+	}
+
+	const lateOpen = config.lateOpens?.find((l) => l.date === dateStr);
+	const halfDay = config.halfDays?.find((h) => h.date === dateStr);
+	const sessionOpen = lateOpen ? hm(lateOpen.openHour, lateOpen.openMinute) : regOpen;
+	const lateText = lateOpen
+		? ` Trading ${P ? 'opened' : 'opens'} late that day, at ${sessionOpen} instead of the regular ${regOpen}${named(names.late_open)}.`
+		: '';
+
+	if (halfDay) {
+		const hdClose = hm(halfDay.closeHour, halfDay.closeMinute);
+		const intro = `${dateStr} ${was} an early-close day${named(names.early_close)}: trading ${P ? 'ran' : 'runs'} ${sessionOpen}-${hdClose} ${tz}, with an early close at ${hdClose} instead of the regular ${regClose}.${lateText}`;
+		if (d.status === 'OPEN') return say(`${intro} ${localTime} ${was} within that day's session, so it ${was} open.`);
+		if (d.phase === 'pre_open') return say(`${intro} ${localTime} ${was} before the open at ${sessionOpen}, so it ${was} closed.`);
+		return say(`${intro} ${localTime} ${was} after the early close at ${hdClose}, so it ${was} closed.`);
+	}
+
+	if (config.overnightSession) {
+		const sessionText = `The regular session runs from ${regOpen} to ${regClose} the next day, with a daily break ${regClose}-${regOpen} ${tz}.`;
+		if (d.status === 'OPEN') return say(`${sessionText} ${localTime} ${was} within the session, so it ${was} open.`);
+		if (d.phase === 'maintenance') return say(`${sessionText} ${localTime} falls in the daily break ${regClose}-${regOpen}, so it ${was} closed.`);
+		if (d.phase === 'post_close') {
+			const next = getLocalTimeParts(tz, new Date(at.getTime() + 86400000)).weekday;
+			return say(`${sessionText} The evening session that would start at ${regOpen} does not run, because the next day (${next}) is a weekend day, so it ${was} closed.`);
+		}
+		const prev = getLocalTimeParts(tz, new Date(at.getTime() - 86400000));
+		const prevName = CALENDAR_DAY_NAMES[mic]?.[prev.dateStr]?.holiday;
+		const prevWhy = (config.weekends ?? ['Sat', 'Sun']).includes(prev.weekday)
+			? `a weekend day (${prev.weekday})`
+			: `an exchange holiday${named(prevName)}`;
+		return say(`${sessionText} The hours before ${regOpen} belong to a session that starts the previous evening, and the previous day (${prev.dateStr}) was ${prevWhy}. No session ran into this morning, so it ${was} closed.`);
+	}
+
+	const hoursText = lateOpen
+		? `${dateStr} ${was} a late-open day${named(names.late_open)}: trading ${P ? 'opened' : 'opens'} at ${sessionOpen} instead of the regular ${regOpen}, and the session ${P ? 'ran' : 'runs'} ${sessionOpen}-${regClose} ${tz}${lunch ? ` (lunch break ${lunch})` : ''}.`
+		: `${dateStr} ${was} a regular trading day: ${regularHours}.`;
+	if (d.status === 'OPEN') return say(`${hoursText} ${localTime} ${was} within those hours, so it ${was} open.`);
+	if (d.phase === 'lunch_break' && config.lunchBreak) {
+		const resume = hm(config.lunchBreak.endHour, config.lunchBreak.endMinute);
+		return say(`${hoursText} ${localTime} falls in the lunch break ${lunch}; trading ${P ? 'resumed' : 'resumes'} at ${resume}, so it ${was} closed.`);
+	}
+	if (d.phase === 'pre_open') return say(`${hoursText} ${localTime} ${was} before the ${lateOpen ? 'late ' : ''}open at ${sessionOpen}, so it ${was} closed.`);
+	if (d.phase === 'post_close') return say(`${hoursText} ${localTime} ${was} after the close at ${regClose}, so it ${was} closed.`);
+	return say(`${hoursText} The status ${was} ${d.status} (${d.phase}, ${d.closure}).`);
 }
 
 // B-490: read-only views of the calendar data, for tests that walk every
@@ -11941,9 +12071,9 @@ Response shape:
 
 ## Acting on the result
 - OPEN: normal trading session. Safe to proceed after verifying the signature (see verify-receipt).
-- CLOSED: outside session hours, weekend, holiday, or lunch break. Do not execute.
+- CLOSED: outside that date's session hours (an early close or a late open on the exchange's calendar included), weekend, holiday, or lunch break. Do not execute. /v5/historical (reasoning) and /v5/schedule (note) say in words which of these decided it.
 - HALTED: a circuit breaker or manual halt is active. Do not execute.
-- UNKNOWN: the oracle could not determine state. Treat as CLOSED. Do not execute.
+- UNKNOWN: the oracle could not determine state (no calendar for the year, or the exchange has changed that date's hours and the new hours are not confirmed by its own source; coverage.unknown_reason says which). Treat as CLOSED. Do not execute.
 
 ## Freshness
 Every receipt has a 60-second TTL (expires_at). Re-fetch before each decision; never cache a receipt past expires_at.
@@ -15295,7 +15425,9 @@ async function handleMcpMessage(request: Request, env: Env, ctx: ExecutionContex
 								end:   `${pad2(config.lunchBreak.endHour)}:${pad2(config.lunchBreak.endMinute)}`,
 							}
 							: null,
-						note: 'Times are UTC. lunch_break times are local exchange time (see timezone field).',
+						// L-24: the note ends with what decides current_status now (a holiday by
+						// name, an early close or late open with its time, an unconfirmed window).
+						note: `Times are UTC. lunch_break times are local exchange time (see timezone field). Why current_status is ${getScheduleStatus(mic, now).status}: ${explainScheduleStatus(mic, now, 'present')}`,
 					};
 					return rpcResult({
 						content: [{ type: 'text', text: JSON.stringify(scheduleData) }],
@@ -16619,39 +16751,14 @@ export default {
 					return json({ error: 'FUTURE_DATE', message: 'Cannot reconstruct future state. Use /v5/demo or /v5/status for current state.' }, 400);
 				}
 
-				const config = MARKET_CONFIGS[mic];
-				const sched = getScheduleStatus(mic, atDate);
-				const { status } = sched;
+				const { status } = getScheduleStatus(mic, atDate);
 
-				const { weekday, hour, minute, dateStr } = getLocalTimeParts(config.timezone, atDate);
-				const localTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-				const openTime = `${String(config.openHour).padStart(2, '0')}:${String(config.openMinute).padStart(2, '0')}`;
-				const closeTime = `${String(config.closeHour).padStart(2, '0')}:${String(config.closeMinute).padStart(2, '0')}`;
-
-				let reasoning = `${config.name} (${mic}) regular hours ${openTime}-${closeTime} ${config.timezone}.`;
-				// L-19: a per-date late open changes that date's hours.
-				const lateOpenOnDate = config.lateOpens?.find((l) => l.date === dateStr);
-				if (lateOpenOnDate) reasoning += ` On ${dateStr} trading opened late, at ${pad2(lateOpenOnDate.openHour)}:${pad2(lateOpenOnDate.openMinute)}.`;
-				reasoning += ` At ${atParam}, local time was ${weekday} ${localTime}.`;
-				if (status === 'OPEN') {
-					reasoning += ` Exchange was within trading hours.`;
-				} else if (status === 'CLOSED') {
-					const weekends = config.weekends ?? ['Sat', 'Sun'];
-					if (weekends.includes(weekday)) {
-						reasoning += ` Exchange was closed (weekend).`;
-					} else {
-						const yearHolidays = config.holidays[String(atDate.getUTCFullYear())] ?? [];
-						if (yearHolidays.includes(dateStr)) {
-							reasoning += ` Exchange was closed (holiday).`;
-						} else {
-							reasoning += ` Exchange was outside trading hours.`;
-						}
-					}
-				} else if (status === 'UNKNOWN') {
-					reasoning += sched.status === 'UNKNOWN' && sched.reason === 'HOURS_NOT_CONFIRMED_FOR_DATE'
-						? ` Status could not be determined (the exchange changed this date's hours; the new hours are not confirmed).`
-						: ` Status could not be determined (missing holiday data for this year).`;
-				}
+				// L-24: the explanation names what decided the status (the holiday by
+				// name, an early close or late open with its time, an unconfirmed window,
+				// a missing calendar year, the weekend, the lunch break), not only the
+				// regular hours. Before L-24 it quoted the regular hours and said "outside
+				// trading hours" on a day that closed early.
+				const reasoning = explainScheduleStatus(mic, atDate, 'past', atParam);
 
 				// DST note: check if query is within 30 days of a known DST transition
 				let dstNote: string | null = null;
@@ -16765,7 +16872,8 @@ export default {
 						? { start: `${pad2(config.lunchBreak.startHour)}:${pad2(config.lunchBreak.startMinute)}`, end: `${pad2(config.lunchBreak.endHour)}:${pad2(config.lunchBreak.endMinute)}` }
 						: null,
 					settlement_window:   SETTLEMENT_WINDOWS[mic] ?? null,
-					note:                'Times are UTC. lunch_break times are local exchange time (see timezone field). next_open is null when coverage for the current year is unavailable. settlement_window is informational only (not signed).',
+					// L-24: the note ends with what decides current_status now.
+					note:                `Times are UTC. lunch_break times are local exchange time (see timezone field). next_open is null when coverage for the current year is unavailable. settlement_window is informational only (not signed). Why current_status is ${currentStatus.status}: ${explainScheduleStatus(mic, now, 'present')}`,
 				}));
 			}
 
