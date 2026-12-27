@@ -6465,6 +6465,23 @@ const WITNESS_COUNT_ONE_SQL =
 	`INSERT INTO witness_usage (day, pool, n)
 	 SELECT ?1, ?2, 1 WHERE COALESCE((SELECT n FROM witness_usage WHERE day = ?1 AND pool = ?2), 0) < ?3
 	 ON CONFLICT (day, pool) DO UPDATE SET n = n + 1 RETURNING pool`;
+// Nothing reads a counter later than an hour after its day, and some name a network address by
+// its hash, so counters go after this many days (the privacy page says so: change both). Hourly,
+// in a minute that no other job of the cron shares, at most so many rows a run: 48,000 a day,
+// more than the 40,000 or so that a day of the worst use makes (7 a checkpoint, and the reads).
+const WITNESS_USAGE_KEEP_DAYS     = 90;
+const WITNESS_USAGE_DELETE_MINUTE = 27;
+const WITNESS_USAGE_DELETE_ROWS   = 2_000;
+const WITNESS_USAGE_LATE_DAYS     = 2;
+const witnessDaysAgo = (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+export async function deleteOldWitnessUsage(env: Env, now: Date = new Date()): Promise<number> {
+	if (!env.WITNESS_DB) return 0;
+	await ensureWitnessSchema(env);
+	const { meta } = await env.WITNESS_DB.prepare(
+		`DELETE FROM witness_usage WHERE rowid IN (SELECT rowid FROM witness_usage WHERE day < ? ORDER BY day LIMIT ${WITNESS_USAGE_DELETE_ROWS})`,
+	).bind(witnessDaysAgo(now, WITNESS_USAGE_KEEP_DAYS)).run();
+	return meta.changes;
+}
 // How long this witness has known a key. ?1 day, ?2 kid. 0: for more than WITNESS_RECENT_DAYS;
 // 1: from before today; 2: since today; 3: this is its first checkpoint ever. A key's first
 // free checkpoint of the day it is new on leaves the mark first:<kid>. The checkpoint table is
@@ -7122,7 +7139,7 @@ const WITNESS_SPEC_DOC = {
 		rate_limit: `Best effort (counted per Cloudflare location, so it can over-admit): about 60 requests per minute per client address, applied separately to POST and to GET of checkpoints, taken from CF-Connecting-IP only (not X-Original-IP): an IPv4 address as is, an IPv6 address by its /64 prefix. A request without CF-Connecting-IP is counted under the single key "none". Requests with an Authorization header are limited instead at about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per address (counted before the body is read) and about ${WITNESS_ACCT_RATE_LIMIT_PER_MIN} per minute per account (after the key is checked), and carry X-RateLimit-Limit: ${WITNESS_ACCT_RATE_LIMIT_PER_MIN}. Fails open on a limiter error.`,
 		daily_cap: `Free use, with no Authorization header, has these limits. Per log key: each kid can store ${formatCallsGrouped(WITNESS_KEY_DAILY_FREE)} new checkpoints per UTC day. Per client address: ${formatCallsGrouped(WITNESS_ADDRESS_DAILY_FREE)} over all its log keys, and ${WITNESS_ADDRESS_NEW_KEYS} log keys that this witness had never stored a checkpoint for. For the IPv6 networks around an address: ${formatCallsGrouped(WITNESS_NET56_DAILY_FREE)} for a /56, and ${formatCallsGrouped(WITNESS_NET48_DAILY_FREE)} with ${WITNESS_NET48_NEW_KEYS} such log keys for a /48. The safety limit is ${formatCallsGrouped(WITNESS_DAILY_CAP)} new checkpoints per UTC day over all anonymous callers together (a launch limit). Of these ${WITNESS_SHARES_TEXT.replace(' of them', '')}, that day included, so that fresh keys cannot use up the day for the logs that were there. Everybody shares these last three limits, and somebody with several keys and network addresses can use them up; a free log then gets its next receipt later, and that receipt covers all its entries. An anonymous POST over the safety limit that would store a new row returns 503 witness_unavailable, over any other limit 429 quota_exceeded, until 00:00 UTC; both carry Retry-After, retry_after_seconds, upgrade, and limit, the code of the limit it met (see limits). Under the paid lane it gets the 402 challenge instead (see paid_lane). A checkpoint is counted in all its limits at once or in none, so requests that arrive together cannot pass a limit and a refusal uses up nothing. All of them count and block new rows only: a repeat POST of an already-stored checkpoint still returns 200 with the stored receipt. A POST with an Evidence plan key counts against that key's own quota alone (see accounts), and a paid checkpoint counts against none.`,
 		limits: WITNESS_LIMITS,
-		client_address: 'CF-Connecting-IP as in rate_limit: an IPv4 address, or the /64 of an IPv6 address, whose /56 and /48 are counted as well (see daily_cap); requests without one share one address. People behind one office or cloud exit share its limits, and so do all Cloudflare Workers of other sites, which arrive from one address; an Evidence plan key is not counted by address. The counters hold the address only as a keyed hash that changes every UTC day.',
+		client_address: 'CF-Connecting-IP as in rate_limit: an IPv4 address, or the /64 of an IPv6 address, whose /56 and /48 are counted as well (see daily_cap); requests without one share one address. People behind one office or cloud exit share its limits, and so do all Cloudflare Workers of other sites, which arrive from one address; an Evidence plan key is not counted by address. The counters hold the address only as a keyed hash that changes every UTC day, and go after ' + `${WITNESS_USAGE_KEEP_DAYS} days.`,
 		accounts: {
 			header: 'Optional Authorization: Bearer <key>, the key issued with the Evidence plans (https://headlessoracle.com/pricing). Without it the POST is anonymous and counts against the free limits (see daily_cap).',
 			quotas: {
@@ -7806,6 +7823,8 @@ async function witnessStoreProblem(db: D1Database, now: Date): Promise<string | 
 	if (typeof size !== 'number') throw new Error('D1 gave no size');
 	const problems: string[] = [];
 	if (size >= WITNESS_DB_SIZE_ALARM_BYTES) problems.push(`the database holds ${formatCallsGrouped(size)} bytes, alarm level ${formatCallsGrouped(WITNESS_DB_SIZE_ALARM_BYTES)}`);
+	const old = await db.prepare(`SELECT MIN(day) AS day FROM witness_usage`).first<{ day: string | null }>();
+	if (old?.day && old.day < witnessDaysAgo(now, WITNESS_USAGE_KEEP_DAYS + WITNESS_USAGE_LATE_DAYS)) problems.push(`daily counters of ${old.day} are still stored, and the privacy page says that they go after ${WITNESS_USAGE_KEEP_DAYS} days`);
 	if (results[0] && results[0].n >= WITNESS_ROWS_READ_ALARM) problems.push(`at least ${formatCallsGrouped(results[0].n)} rows read on ${results[0].day}, alarm level ${formatCallsGrouped(WITNESS_ROWS_READ_ALARM)}`);
 	return problems.length > 0 ? problems.join('; ') : null;
 }
@@ -8099,7 +8118,7 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 			const problem = await witnessStoreProblem(env.WITNESS_DB, now);
 			if (problem !== null) {
 				console.error(`WITNESS_STORE_ALARM ${problem}`);
-				failures.push({ step: WATCHDOG_STORE_STEP, message: 'the witness store has passed an alarm level for its size or for the rows read in a day', mailOnly: problem });
+				failures.push({ step: WATCHDOG_STORE_STEP, message: 'the witness store has passed an alarm level for its size, for the rows read in a day or for the age of its daily counters', mailOnly: problem });
 			}
 		} catch (err: unknown) {
 			failures.push({ step: WATCHDOG_STORE_STEP, message: `the witness store's size and rows read could not be read: ${err instanceof Error ? err.message : 'unknown error'}` });
@@ -10986,13 +11005,13 @@ const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
-  <url>
+${chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION) ? `  <url>
     <loc>https://headlessoracle.com/prove-agent-log</loc>
-    <lastmod>2026-12-22</lastmod>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
-  <url>
+` : ''}  <url>
     <loc>https://headlessoracle.com/about</loc>
     <lastmod>2026-10-05</lastmod>
     <changefreq>monthly</changefreq>
@@ -11238,7 +11257,41 @@ const CHIRINDO_SUMMARY =
 // by scripts/sync-chirindo-npm-version.mjs and checked again before every deploy;
 // it is never typed. The 0.7.0 tarball's dist/cli.js carries `chirindo checkpoint`
 // and --witness (read 2026-11-13). Said wherever the npm gate is listed.
-const CHIRINDO_NPM_CAVEAT = `The current npm release is ${CHIRINDO_NPM_VERSION} and includes Witness support (chirindo checkpoint, --witness).`;
+// From 0.9.0 on the package has `chirindo witness`, so the texts that name it, and the sitemap's
+// line for its page, wait for the registry to have that version: the deploy after
+// sync-chirindo-npm-version.mjs brings them. Until then no surface names a command that npm
+// doesn't have.
+export function chirindoHasWitnessCommand(version: string): boolean {
+	const [major, minor] = version.split('.').map(Number);
+	return major > 0 || minor >= 9;
+}
+export function chirindoNpmCaveat(version: string): string {
+	return `The current npm release is ${version} and includes Witness support (${chirindoHasWitnessCommand(version) ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
+}
+const CHIRINDO_NPM_CAVEAT = chirindoNpmCaveat(CHIRINDO_NPM_VERSION);
+
+// The one-command way to keep a log, for the four agent files. Empty before 0.9.0.
+export function chirindoWitnessCommandMd(version: string): string {
+	if (!chirindoHasWitnessCommand(version)) return '';
+	const cli = `npx -y @headlessoracle/chirindo@${version} witness`;
+	return `## Keep an agent's audit log with an outside witness: one command
+
+For an agent that has to show later what it did (refunds, payments, record changes), or anybody who keeps a log that others must be able to check. Works for any log with one entry per line, on Linux and Mac with Node 20 or later. No account, no key to set up, free. The log stays on your machine: the witness gets hashes, a count and what signs them, never the text.
+
+- Record one action, from any language: \`${cli} record agent.log '{"refund":"R-1042","amount":"49.00"}'\`. It adds the entry, with the time, to agent.log and asks for a receipt. Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it.
+- A log that some program writes, each line with a time or a number that never starts again: \`${cli} agent.log --follow\`, for as long as the program runs.
+- As tools over MCP (stdio): \`${cli} mcp /full/path/to/agent.log\`. Tools: record_action, get_receipt, check_log, get_log_id, make_evidence.
+- On the first day, give the log's ID to whoever may need to check it one day: \`${cli} id agent.log\`. Without an ID from the first day nobody can tell a log that was started again.
+- To hand it over: \`${cli} evidence agent.log\` says which two files to give (the log and agent.log.witness) and which command to run.
+- To check a log that you were given: \`${cli} check agent.log --id <log ID>\`. UNCHANGED (exit 0): every entry is what the witness saw. CHANGED (10), SHORTER (11): it isn't. Other answers: \`${cli} --help\`.
+
+What it can't show: an action that was never logged, or that an entry is true. Compare the number of entries with a second source, such as the payment provider's list. Receipts are kept for good and can be read by anyone who has the log's ID.
+
+More: https://headlessoracle.com/prove-agent-log (seven ways compared) and the skill for agents: https://github.com/LembaGang/chirindo/blob/main/skills/prove-agent-log/SKILL.md
+
+`;
+}
+const CHIRINDO_WITNESS_COMMAND_MD = chirindoWitnessCommandMd(CHIRINDO_NPM_VERSION);
 
 const CHIRINDO_LIMITS = `${WITNESS_SPEC_DOC.purpose} ${WITNESS_SPEC_DOC.honest_limits.sidecar}`;
 
@@ -11260,7 +11313,7 @@ const CHIRINDO_TOOLS_MD = `- [Chirindo gate (npm @headlessoracle/chirindo)](http
 
 // The head of llms.txt and llms-full.txt, and the Chirindo section of AGENTS.md
 // and SKILL.md: one text, so the surfaces cannot disagree.
-const CHIRINDO_SECTIONS_MD = `## Chirindo Witness
+const CHIRINDO_SECTIONS_MD = `${CHIRINDO_WITNESS_COMMAND_MD}## Chirindo Witness
 
 - [Witness spec (machine-readable)](${WITNESS_SPEC_URL}): wire contract, the checks in order, error codes, and honest limits.
 - [Submit a checkpoint (POST only)](${WITNESS_SUBMIT_URL}): body {"checkpoint":{"v","type","session_id","count","last_entry_hash","ts","kid","sig"},"public_key_jwk":{...}}, an Ed25519-signed checkpoint with its public key as a JWK; exact rules in the spec. No account is needed for the free allowance.
@@ -11708,7 +11761,7 @@ allowed_tools: [get_market_status, get_market_schedule, list_exchanges]
 ---
 # Headless Oracle — Agent Integration Guide
 
-## Chirindo and Chirindo Witness (what Headless Oracle sells now)
+${CHIRINDO_WITNESS_COMMAND_MD}## Chirindo and Chirindo Witness (what Headless Oracle sells now)
 
 ${CHIRINDO_SUMMARY}
 
@@ -12904,7 +12957,7 @@ See [Composable Pre-Trade Verification Pattern](https://headlessoracle.com/docs/
 // is a pre-execution gate, not optional data.
 const AGENTS_MD = `# Headless Oracle — Agent Instructions
 
-## What Headless Oracle sells now: Chirindo and Chirindo Witness
+${CHIRINDO_WITNESS_COMMAND_MD}## What Headless Oracle sells now: Chirindo and Chirindo Witness
 ${CHIRINDO_SUMMARY}
 
 ${CHIRINDO_LIMITS}
@@ -24312,6 +24365,15 @@ function generateStatusCard(mic: string, receipt: Record<string, string>): strin
 						if (run.batch !== null || run.external_subrequests > 0) console.log(JSON.stringify({ event: 'WITNESS_ANCHOR_RUN', ...run }));
 					}).catch((err) => {
 						console.error(`WITNESS_ANCHOR_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+					}),
+				);
+			}
+			if (slotMinute === WITNESS_USAGE_DELETE_MINUTE) {
+				ctx.waitUntil(
+					deleteOldWitnessUsage(env, new Date(event.scheduledTime)).then((rows) => {
+						if (rows > 0) console.log(JSON.stringify({ event: 'WITNESS_USAGE_DELETED', rows }));
+					}).catch((err) => {
+						console.error(`WITNESS_USAGE_DELETE_ERROR: ${err instanceof Error ? err.message : String(err)}`);
 					}),
 				);
 			}

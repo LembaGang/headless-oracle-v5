@@ -288,6 +288,13 @@ describe('B-438 T2: the watchdog', () => {
 		expect(await run(1000, new Date('2026-11-04T01:07:00Z'))).toEqual([]);
 		// Unknown is not a quiet pass.
 		expect((await run(undefined))[0]).toContain('D1 gave no size');
+		// Counters that should have gone after 90 days: two days' grace, then it says so.
+		await env.WITNESS_DB!.prepare('DELETE FROM witness_usage').run();
+		await rowsRead('2026-08-03', 1); // 92 days before NOW
+		expect(await run(1000)).toEqual([]);
+		await rowsRead('2026-08-02', 1);
+		expect(await run(1000)).toHaveLength(1);
+		expect(mails.at(-1)).toContain('daily counters of 2026-08-02 are still stored');
 	});
 
 	it('the rows that reads of the witness cost are added up for the day, one write per 2,000', async () => {

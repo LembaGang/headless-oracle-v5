@@ -432,14 +432,23 @@ never replaced, it is handed over by a signed statement. Rules: `keys` in `GET /
    It stores `WITNESS_LOG_PRIVATE_KEY` and `WITNESS_LOG_KEY_ID` and prints the public half. It makes
    a new version of the live worker with the same code. It refuses if the key exists.
 2. Give the public half and the id to the chirindo release, which pins both.
-3. After the deploy, compare them with `GET https://headlessoracle.com/v1/witness/keys`.
+3. In the summary of the deploy, read the answer to "Sessions named wl<digit>" before anybody records a log.
+4. After the deploy, compare the key with `GET https://headlessoracle.com/v1/witness/keys`.
+
+It can be thrown away and made again only before that deploy: delete both secrets and run the workflow
+again. The first batch is made within ten minutes of the deploy and holds every older receipt, so with
+another key `chirindo witness batches` would say BROKEN at batch 1, for ever. From then on only "Changing
+it" below, with the pledged key.
 
 `deploy.yml` refuses while either secret is missing or the pledge below is empty.
 Without the key the worker answers posts of such logs with 503 `witness_key_unconfigured` and makes no
 batch; the watchdog names `watchdog_witness_anchors`. Everything else works.
 
 ### The next key, before anybody installs a client
-Make it offline, keep two copies in two places. Its SHA-256 goes to two places that must agree: the
+Make it with chirindo's `scripts/witness-next-key.mjs`, on two USB sticks that lie in two places, and
+leave no copy on a computer. The file has the key as `private_key_hex`, 64 lowercase hex, which is what
+step 2 below wants. (The same key stands in it as `jwk.d` in base64url. Turned into hex by hand, if ever needed:
+`node -p "Buffer.from(require('./witness-next-key.private.json').jwk.d,'base64url').toString('hex')"`.) Its SHA-256 goes to two places that must agree: the
 chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in `wrangler.toml`. That value never changes
 afterwards: each handover carries the pledge for the key after it.
 

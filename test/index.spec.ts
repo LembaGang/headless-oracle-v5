@@ -28,6 +28,7 @@ import worker, {
 } from '../src';
 import { MINT_PAYER, newMintSigner, signMint, personalSign } from './mint-payer';
 import { CHIRINDO_NPM_VERSION } from '../src/chirindo-npm-version';
+import { chirindoHasWitnessCommand, chirindoNpmCaveat, chirindoWitnessCommandMd } from '../src';
 import RECEIPT_FIELD_SETS from '../docs/receipt-field-sets-v5.0.json';
 import EXAMPLE_L11_GENUINE from '../docs/examples/receipt-L11-genuine-2026-06-05.json';
 import EXAMPLE_L12B_OVERRIDE_TEST_KEY from '../docs/examples/receipt-L12b-override-TEST-KEY.json';
@@ -863,10 +864,11 @@ describe('W5: no worker surface links a page that does not exist', () => {
 
 	const SURFACE_PATHS = ['/sitemap.xml', '/llms.txt', '/llms-full.txt', '/AGENTS.md'];
 
-	it('/sitemap.xml lists exactly the thirty-four pages that exist', async () => {
+	// /prove-agent-log is published together with the chirindo release that has `chirindo witness`.
+	it('/sitemap.xml lists exactly the pages that exist, and /prove-agent-log once npm has 0.9.0', async () => {
 		const xml = await (await fetchWorker('/sitemap.xml')).text();
 		const locs = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g), (m) => m[1]);
-		expect([...locs].sort()).toEqual([...SITEMAP_LOCS].sort());
+		expect([...locs].sort()).toEqual(SITEMAP_LOCS.filter((l) => !l.endsWith('/prove-agent-log') || chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION)).sort());
 	});
 
 	it('every /docs/, /blog/ or passthrough link on the four surfaces is a real page', async () => {
@@ -20570,7 +20572,7 @@ describe('H3b: corrected Chirindo summary and npm caveat', () => {
 		'The check that does not depend on the operator queries the witness directly.';
 	// B-482: the sentence is written out here; only the version comes from the
 	// registry-generated module, which is the authority for it.
-	const NPM_CAVEAT = `The current npm release is ${CHIRINDO_NPM_VERSION} and includes Witness support (chirindo checkpoint, --witness).`;
+	const NPM_CAVEAT = `The current npm release is ${CHIRINDO_NPM_VERSION} and includes Witness support (${Number(CHIRINDO_NPM_VERSION.split('.')[1]) >= 9 ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
 	const SIDECAR    = 'Verifying against a sidecar file trusts the operator who supplied it. Only querying the witness is independent of the operator.';
 
 	async function initializeInstructions(): Promise<string> {
@@ -20633,6 +20635,31 @@ describe('H3b: corrected Chirindo summary and npm caveat', () => {
 			const text = await (await fetchWorker(path)).text();
 			expect(text, path).not.toContain('not yet in the npm release');
 			expect(text, path).not.toContain('npm release (0.4.0)');
+		}
+	});
+
+	// The command came with 0.9.0. These run for both states whatever the version file says.
+	it('`chirindo witness` is named from 0.9.0 on and never before', () => {
+		expect(['0.7.0', '0.8.0', '0.8.9', '0.9.0', '0.10.0', '1.0.0'].map(chirindoHasWitnessCommand)).toEqual([false, false, false, true, true, true]);
+		for (const v of ['0.7.0', '0.8.0']) {
+			expect(chirindoWitnessCommandMd(v)).toBe('');
+			expect(chirindoNpmCaveat(v)).toBe(`The current npm release is ${v} and includes Witness support (chirindo checkpoint, --witness).`);
+		}
+		expect(chirindoNpmCaveat('0.9.0')).toContain('(chirindo witness, chirindo checkpoint, --witness)');
+		const md = chirindoWitnessCommandMd('0.9.1');
+		const commands = [...md.matchAll(/`(npx[^`]*)`/g)].map((m) => m[1]);
+		expect(commands).toHaveLength(7);
+		for (const c of commands) expect(c).toMatch(/^npx -y @headlessoracle\/chirindo@0\.9\.1 witness /);
+		expect(md.endsWith('\n\n')).toBe(true);
+	});
+
+	it('the four agent files name the command and its version exactly when npm has it', async () => {
+		const has = chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION);
+		for (const path of ['/llms.txt', '/llms-full.txt', '/AGENTS.md', '/SKILL.md']) {
+			const text = await (await fetchWorker(path)).text();
+			expect(text.split("## Keep an agent's audit log with an outside witness: one command").length - 1, path).toBe(has ? 1 : 0);
+			expect(text.includes(`npx -y @headlessoracle/chirindo@${CHIRINDO_NPM_VERSION} witness record agent.log`), path).toBe(has);
+			expect(text, path).not.toContain('${');
 		}
 	});
 

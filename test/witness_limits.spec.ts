@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as ed from '@noble/ed25519';
-import worker, { clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessAddressReads, witnessClientKey, witnessNetworks, witnessSql } from '../src';
+import worker, { deleteOldWitnessUsage, clearWitnessSchemaCache, ensureWitnessSchema, clearApiKeyCache, submitHoRecordCheckpoint, witnessAddressHash, witnessAddressReads, witnessClientKey, witnessNetworks, witnessSql } from '../src';
 
 // The free witness service's limits (witness-spec/0.7 submit.daily_cap): per log key, per
 // client address, on new keys, and over everybody. Keys are made on each run; addresses
@@ -625,5 +625,88 @@ describe('witness limits: what is served about them', () => {
 		}
 		expect(doc.submit.client_address).toContain('keyed hash that changes every UTC day');
 		expect(JSON.parse(await get('/v5/pricing')).tiers.find((t: { id: string }) => t.id === 'witness_free')).toMatchObject({ per_address_per_day: 1200, new_log_keys_per_address_per_day: 30, safety_limit_for_new_log_keys_per_day: 2500, safety_limit_for_log_keys_of_the_last_7_days_per_day: 3500 });
+	});
+});
+
+describe('witness limits: the counters of a day go after 90 days', () => {
+	const NOW = new Date('2027-04-10T12:27:00.000Z');
+	const ago = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString().slice(0, 10);
+	const put = (day: string, pool: string, n = 1) => db().prepare('INSERT INTO witness_usage (day, pool, n) VALUES (?, ?, ?)').bind(day, pool, n).run();
+	// Every row of every table, and every index, as text.
+	const dump = async () => {
+		const { results: objects } = await db().prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE '\\_cf%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' ORDER BY name").all<{ type: string; name: string; sql: string }>();
+		const all: Record<string, string[]> = { schema: objects.map((o) => JSON.stringify(o)) };
+		for (const o of objects) if (o.type === 'table') all[o.name] = (await db().prepare(`SELECT * FROM ${o.name}`).all()).results.map((r) => JSON.stringify(r)).sort();
+		return all;
+	};
+	const cron = async (at: Date, e: Record<string, unknown> = testEnv) => {
+		const ctx = createExecutionContext();
+		await worker.scheduled({ cron: '* * * * *', scheduledTime: at.getTime(), type: 'scheduled', noRetry: () => {} } as unknown as ScheduledController, e as unknown as typeof env, ctx);
+		await waitOnExecutionContext(ctx);
+	};
+
+	it('takes exactly the rows older than 90 days, of every kind, and nothing else in the store', async () => {
+		// Real rows in the other tables, among them an old receipt and one of today.
+		await knownIdentity();
+		const id = await makeIdentity();
+		expect((await send(id, 1, '203.0.113.5')).status).toBe(201);
+		await db().prepare("UPDATE witness_checkpoints SET received_at = '2025-01-01T00:00:00.000Z' WHERE session_id = 'before'").run();
+		await db().prepare('DELETE FROM witness_usage').run();
+		const pools = ['anon', 'new-keys', 'recent-keys', 'rows-read', 'ho-record', 'key:k', 'first:k', `addr:${'a'.repeat(32)}`, `new:${'a'.repeat(32)}`, `read:${'a'.repeat(32)}`, 'c'.repeat(32)];
+		for (const day of ['2026-01-01', ago(92), ago(91), ago(90), ago(89), ago(1), ago(0)]) for (const pool of pools) await put(day, pool);
+		const before = await dump();
+		expect(Object.keys(before)).toEqual(expect.arrayContaining(['witness_checkpoints', 'witness_usage', 'witness_anchors', 'witness_anchor_leaves', 'witness_anchor_ots', 'witness_handovers']));
+		const old = (r: string) => (JSON.parse(r) as { day: string }).day < ago(90);
+		expect(before.witness_usage.filter(old)).toHaveLength(33);
+		expect(await deleteOldWitnessUsage(asEnv, NOW)).toBe(33);
+		expect(await dump()).toEqual({ ...before, witness_usage: before.witness_usage.filter((r) => !old(r)) });
+		// Again: nothing.
+		expect(await deleteOldWitnessUsage(asEnv, NOW)).toBe(0);
+		expect(await dump()).toEqual({ ...before, witness_usage: before.witness_usage.filter((r) => !old(r)) });
+	});
+
+	it('writes with one statement only, and that one names no other table', async () => {
+		await put('2026-01-01', 'anon');
+		const said: string[] = [];
+		const store = new Proxy(db(), { get: (o, k) => (k === 'prepare' ? (q: string) => { said.push(q); return o.prepare(q); } : Reflect.get(o, k).bind(o)) });
+		expect(await deleteOldWitnessUsage({ ...testEnv, WITNESS_DB: store } as unknown as typeof env, NOW)).toBe(1);
+		const writes = said.filter((q) => /^\s*(DELETE|UPDATE|INSERT|REPLACE|DROP|ALTER)/i.test(q));
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toMatch(/^DELETE FROM witness_usage WHERE rowid IN \(SELECT rowid FROM witness_usage WHERE day < \? ORDER BY day LIMIT 2000\)$/);
+	});
+
+	it('today counts as before: what was used stays used, for the address, the key and everybody', async () => {
+		const [a, b] = [await knownIdentity(), await knownIdentity()];
+		await set(`addr:${await hash('203.0.113.5')}`, 1199);
+		await set(`key:${b.kid}`, 599);
+		await set('anon', 4997);
+		await put('2026-01-01', `addr:${await hash('203.0.113.5')}`, 5);
+		expect(await deleteOldWitnessUsage(asEnv)).toBe(1);
+		expect((await send(a, 1, '203.0.113.5')).status).toBe(201);
+		isRefusal(await send(a, 2, '203.0.113.5'), 'address');
+		expect((await send(b, 1, '203.0.113.6')).status).toBe(201);
+		isRefusal(await send(b, 2, '203.0.113.6'), 'log_key');
+		expect((await send(a, 2, '203.0.113.7')).status).toBe(201);
+		isRefusal(await send(a, 3, '203.0.113.7'), 'all_free', 503);
+	});
+
+	it('runs by itself in minute 27 of every hour and in no other, 2,000 rows at a time', async () => {
+		await db().prepare(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 4500) INSERT INTO witness_usage (day, pool, n) SELECT '2026-01-01', 'key:' || n, 1 FROM c`).run();
+		const left = async () => (await db().prepare('SELECT count(*) AS c FROM witness_usage').first<{ c: number }>())!.c;
+		for (const m of [0, 7, 17, 26, 28, 47]) await cron(new Date(Date.UTC(2027, 3, 10, 12, m)));
+		expect(await left()).toBe(4500);
+		for (const [h, expected] of [[12, 2500], [13, 500], [14, 0], [15, 0]]) {
+			await cron(new Date(Date.UTC(2027, 3, 10, h, 27)));
+			expect(await left()).toBe(expected);
+		}
+	}, 60_000);
+
+	it('a store that fails, or none, stops nothing else in the run', async () => {
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		await cron(NOW, { ...testEnv, WITNESS_DB: undefined });
+		expect(await deleteOldWitnessUsage({ ...testEnv, WITNESS_DB: undefined } as unknown as typeof env, NOW)).toBe(0);
+		clearWitnessSchemaCache();
+		await cron(NOW, { ...testEnv, WITNESS_DB: { prepare: () => { throw new Error('store down'); } } });
+		expect(errors.mock.calls.flat().join(' ')).toContain('WITNESS_USAGE_DELETE_ERROR: store down');
 	});
 });

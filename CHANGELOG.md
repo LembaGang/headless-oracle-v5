@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added (2026-12-27, not deployed)
+- The daily counters of the witness (`witness_usage`), some of which name a network address by a keyed hash, are deleted after 90 days: every hour at minute 27, at most 2,000 rows a run, and no other table is touched. The watchdog's `watchdog_witness_store` says so when older ones are still there. The served spec names the 90 days.
+- `/llms.txt`, `/llms-full.txt`, `/AGENTS.md` and `/SKILL.md` begin with how to keep an agent's log with `chirindo witness`, and the sitemap lists `/prove-agent-log`, as soon as `src/chirindo-npm-version.ts` says 0.9.0 or later. Until then nothing served names a command that npm doesn't have.
+
 ### Before and at the deploy of witness-spec 0.7
 1. Merge. Nothing goes live by that.
 2. Ask the live store whether it holds a session that starts with `wl` and a digit: `node scripts/wrangler-guarded.mjs d1 execute chirindo_witness --remote --command "$(cat scripts/witness-log-sessions.sql)"` (in Git Bash; read only). No row: go on. "refused by 0.7": those receipts stay readable and in batches, and their logs must start again under a new ID. "accepted by 0.7": that log goes on, but its older receipts carry no `extends_count`, are signed by `key_2026_v1` and may hold forks, so ask its owner to start a new one.
