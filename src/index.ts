@@ -11265,8 +11265,9 @@ export function chirindoHasWitnessCommand(version: string): boolean {
 	const [major, minor] = version.split('.').map(Number);
 	return major > 0 || minor >= 9;
 }
+// "or later": a new release is on npm some time before the deploy that names it.
 export function chirindoNpmCaveat(version: string): string {
-	return `The current npm release is ${version} and includes Witness support (${chirindoHasWitnessCommand(version) ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
+	return `npm has version ${version} or later, with Witness support (${chirindoHasWitnessCommand(version) ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
 }
 const CHIRINDO_NPM_CAVEAT = chirindoNpmCaveat(CHIRINDO_NPM_VERSION);
 

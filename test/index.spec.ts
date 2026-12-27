@@ -20572,7 +20572,7 @@ describe('H3b: corrected Chirindo summary and npm caveat', () => {
 		'The check that does not depend on the operator queries the witness directly.';
 	// B-482: the sentence is written out here; only the version comes from the
 	// registry-generated module, which is the authority for it.
-	const NPM_CAVEAT = `The current npm release is ${CHIRINDO_NPM_VERSION} and includes Witness support (${Number(CHIRINDO_NPM_VERSION.split('.')[1]) >= 9 ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
+	const NPM_CAVEAT = `npm has version ${CHIRINDO_NPM_VERSION} or later, with Witness support (${Number(CHIRINDO_NPM_VERSION.split('.')[1]) >= 9 ? 'chirindo witness, ' : ''}chirindo checkpoint, --witness).`;
 	const SIDECAR    = 'Verifying against a sidecar file trusts the operator who supplied it. Only querying the witness is independent of the operator.';
 
 	async function initializeInstructions(): Promise<string> {
@@ -20643,7 +20643,7 @@ describe('H3b: corrected Chirindo summary and npm caveat', () => {
 		expect(['0.7.0', '0.8.0', '0.8.9', '0.9.0', '0.10.0', '1.0.0'].map(chirindoHasWitnessCommand)).toEqual([false, false, false, true, true, true]);
 		for (const v of ['0.7.0', '0.8.0']) {
 			expect(chirindoWitnessCommandMd(v)).toBe('');
-			expect(chirindoNpmCaveat(v)).toBe(`The current npm release is ${v} and includes Witness support (chirindo checkpoint, --witness).`);
+			expect(chirindoNpmCaveat(v)).toBe(`npm has version ${v} or later, with Witness support (chirindo checkpoint, --witness).`);
 		}
 		expect(chirindoNpmCaveat('0.9.0')).toContain('(chirindo witness, chirindo checkpoint, --witness)');
 		const md = chirindoWitnessCommandMd('0.9.1');
