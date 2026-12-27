@@ -20648,13 +20648,19 @@ describe('H3b: corrected Chirindo summary and npm caveat', () => {
 		expect(chirindoNpmCaveat('0.9.0')).toContain('(chirindo witness, chirindo checkpoint, --witness)');
 		const md = chirindoWitnessCommandMd('0.9.1');
 		const commands = [...md.matchAll(/`(npx[^`]*)`/g)].map((m) => m[1]);
-		expect(commands).toHaveLength(7);
+		expect(commands).toHaveLength(6);
 		for (const c of commands) expect(c).toMatch(/^npx -y @headlessoracle\/chirindo@0\.9\.1 witness /);
 		expect(md.endsWith('\n\n')).toBe(true);
+		const mcp = JSON.parse(md.match(/```json\n([^]*?)\n```/)![1]).mcpServers['audit-log'];
+		expect([mcp.command, ...mcp.args].join(' ')).toBe('npx -y @headlessoracle/chirindo@0.9.1 witness mcp /full/path/to/agent.log');
 	});
 
 	it('the four agent files name the command and its version exactly when npm has it', async () => {
 		const has = chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION);
+		// A skill loader reads the header as YAML: a ": " inside an unquoted value breaks it.
+		const header = (await (await fetchWorker('/SKILL.md')).text()).split('---\n')[1].trim().split('\n');
+		for (const line of header) expect(line.replace(/^[a-z_]+: /, ''), line).not.toMatch(/: /);
+		expect(header.find((l) => l.startsWith('triggers: ['))!.includes('audit log')).toBe(has);
 		for (const path of ['/llms.txt', '/llms-full.txt', '/AGENTS.md', '/SKILL.md']) {
 			const text = await (await fetchWorker(path)).text();
 			expect(text.split("## Keep an agent's audit log with an outside witness: one command").length - 1, path).toBe(has ? 1 : 0);

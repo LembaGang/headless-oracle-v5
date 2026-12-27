@@ -11279,14 +11279,19 @@ export function chirindoWitnessCommandMd(version: string): string {
 
 For an agent that has to show later what it did (refunds, payments, record changes), or anybody who keeps a log that others must be able to check. Works for any log with one entry per line, on Linux and Mac with Node 20 or later. No account, no key to set up, free. The log stays on your machine: the witness gets hashes, a count and what signs them, never the text.
 
-- Record one action, from any language: \`${cli} record agent.log '{"refund":"R-1042","amount":"49.00"}'\`. It adds the entry, with the time, to agent.log and asks for a receipt. Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it.
-- A log that some program writes, each line with a time or a number that never starts again: \`${cli} agent.log --follow\`, for as long as the program runs.
-- As tools over MCP (stdio): \`${cli} mcp /full/path/to/agent.log\`. Tools: record_action, get_receipt, check_log, get_log_id, make_evidence.
-- On the first day, give the log's ID to whoever may need to check it one day: \`${cli} id agent.log\`. Without an ID from the first day nobody can tell a log that was started again.
-- To hand it over: \`${cli} evidence agent.log\` says which two files to give (the log and agent.log.witness) and which command to run.
-- To check a log that you were given: \`${cli} check agent.log --id <log ID>\`. UNCHANGED (exit 0): every entry is what the witness saw. CHANGED (10), SHORTER (11): it isn't. Other answers: \`${cli} --help\`.
+- **Once, before the first entry:** \`${cli} id agent.log --recovery-key /another/disk/agent.key\`. It prints the log's ID. Give that today to whoever may need to check the log one day: without an ID from the first day nobody can tell a log that was started again. The recovery key is for the day when the log's own key is lost or stolen, and it can only be made now. It goes in another folder than the log, best where no agent can read, so ask your user for a place. If there is none, leave that option out: the record works without it, and the command says once what you do without.
+- **Record one action, from any language:** \`${cli} record agent.log '{"refund":"R-1042","amount":"49.00"}'\`. It adds the entry, with the time, to agent.log and asks for a receipt. Exit 0: the entry has its receipt. Exit 5: it is in the log without one yet, so don't record it again; the next receipt covers it.
+- **A log that some program writes**, each line with a time or a number that never starts again: \`${cli} agent.log --follow\`. Start it before the program or later, and leave it running as long as the program does. To stop it in the background, wait for the last entry's receipt and end the process that \`pgrep -f '[c]hirindo witness agent.log'\` names. Ending npx alone leaves it running.
+- **As tools over MCP** (stdio), after the first step above: record_action, get_receipt, check_log, get_log_id, make_evidence.
 
-What it can't show: an action that was never logged, or that an entry is true. Compare the number of entries with a second source, such as the payment provider's list. Receipts are kept for good and can be read by anyone who has the log's ID.
+\`\`\`json
+{ "mcpServers": { "audit-log": { "command": "npx", "args": ["-y", "@headlessoracle/chirindo@${version}", "witness", "mcp", "/full/path/to/agent.log"] } } }
+\`\`\`
+
+- **To hand it over:** two files, agent.log and agent.log.witness. \`${cli} evidence agent.log\` prints what to write to the person who checks; where it says chirindo, they type npx -y @headlessoracle/chirindo@${version} if they haven't installed it. Never hand over the folder .witness: it holds the log's private keys. Back it up.
+- **To check a log that you were given:** \`${cli} check agent.log --id <log ID>\`. UNCHANGED (exit 0): every entry is what the witness saw. CHANGED (10): something was changed, removed, added or moved. SHORTER (11): entries at the end are missing, or the copy is an older one. Entries that got one receipt together are vouched for together, so CHANGED names the group. From some hours after a receipt, \`--bitcoin\` checks its date against the Bitcoin blockchain too. Other answers: \`${cli} --help\`.
+
+What it can't show: an action that was never logged, a change made before the first receipt, or that an entry is true. Compare the number of entries with a second source, such as the payment provider's list. Receipts are kept for good and can be read by anyone who has the log's ID.
 
 More: https://headlessoracle.com/prove-agent-log (seven ways compared) and the skill for agents: https://github.com/LembaGang/chirindo/blob/main/skills/prove-agent-log/SKILL.md
 
@@ -11752,12 +11757,12 @@ The following frameworks are listed for architectural orientation. Operators MUS
 // Intentionally concise and action-first: agents parse this to decide how to integrate.
 const SKILL_MD = `---
 name: headless_oracle
-description: Chirindo by Headless Oracle — signed, hash-chained agent action logs and Chirindo Witness checkpoints (REST API). Also Ed25519-signed market-state receipts for 28 global exchanges, a pre-trade gate (MCP endpoint at headlessoracle.com/mcp). UNKNOWN = CLOSED.
+description: ${chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION) ? "Keep an agent's audit log (refunds, payments, record changes) so that others can check later that nothing was changed or removed, with one command or tools over MCP. " : ''}Chirindo by Headless Oracle — signed, hash-chained agent action logs and Chirindo Witness checkpoints (REST API). Also Ed25519-signed market-state receipts for 28 global exchanges, a pre-trade gate (MCP endpoint at headlessoracle.com/mcp). UNKNOWN = CLOSED.
 version: 1.0.0
 author: Headless Oracle
 license: MIT
-tags: [finance, api, security, tools, agents]
-triggers: [market status, pre-trade check, exchange open, trading gate, NYSE, NASDAQ, exchange hours, XNYS, XNAS, XLON, XJPX, market oracle]
+tags: [${chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION) ? 'audit-log, ' : ''}finance, api, security, tools, agents]
+triggers: [${chirindoHasWitnessCommand(CHIRINDO_NPM_VERSION) ? 'audit log, prove what an agent did, tamper-evident log, record refunds, ' : ''}market status, pre-trade check, exchange open, trading gate, NYSE, NASDAQ, exchange hours, XNYS, XNAS, XLON, XJPX, market oracle]
 allowed_tools: [get_market_status, get_market_schedule, list_exchanges]
 ---
 # Headless Oracle — Agent Integration Guide
@@ -11768,7 +11773,7 @@ ${CHIRINDO_SUMMARY}
 
 ${CHIRINDO_LIMITS}
 
-The Witness is a REST API, not one of the MCP tools below: POST ${WITNESS_SUBMIT_URL}. Contract and every limit: ${WITNESS_SPEC_URL}.
+The Witness's REST API, which is not one of the market tools below: POST ${WITNESS_SUBMIT_URL}. Contract and every limit: ${WITNESS_SPEC_URL}.
 
 ${CHIRINDO_PLANS_MD}
 
