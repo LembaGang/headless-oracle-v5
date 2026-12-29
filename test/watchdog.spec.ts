@@ -221,6 +221,61 @@ describe('B-438 T2: the watchdog', () => {
 		expect((await failedSteps()).map((s) => s.step)).toEqual(['watchdog_mailpoller']);
 	});
 
+	it('a stale status=success answer is cross-checked against the newest runs: a fresh success there clears the step', async () => {
+		await seedCheckpoint(M1_KID, 1);
+		const calls: string[] = [];
+		const fresh = new Date(NOW.getTime() - 0.3 * 3_600_000).toISOString().replace('.000Z', 'Z');
+		const recent = () => new Response(JSON.stringify({ total_count: 3, workflow_runs: [
+			{ id: 3, status: 'completed', conclusion: 'failure', created_at: fresh, updated_at: new Date(NOW.getTime() - 0.1 * 3_600_000).toISOString() },
+			{ id: 2, status: 'completed', conclusion: 'success', created_at: fresh, updated_at: fresh },
+		] }), { status: 200 });
+		const fetch: Fetch = async (input, init) => {
+			if (input.includes('runs?per_page=20')) { calls.push(input); return recent(); }
+			return stub(200, calls, () => pollerRuns(52.33))(input, init);
+		};
+		const h = await watchdog({ fetch });
+		expect(h.mailpoller_last_success_age_hours).toBe(0.3);
+		expect(h.mailpoller_last_success_at).toBe(fresh);
+		expect(await failedSteps()).toEqual([]);
+		expect(calls.some((u) => u.includes('runs?per_page=20'))).toBe(true);
+	});
+
+	it('a stale status=success answer that the newest runs confirm still names watchdog_mailpoller; a fresh answer makes no second call', async () => {
+		await seedCheckpoint(M1_KID, 1);
+		const calls: string[] = [];
+		await watchdog({ fetch: stub(200, calls, () => pollerRuns(5)) });
+		expect((await failedSteps()).map((s) => s.step)).toEqual(['watchdog_mailpoller']);
+		expect(calls.some((u) => u.includes('runs?per_page=20'))).toBe(true);
+		const calls2: string[] = [];
+		await watchdog({ fetch: stub(200, calls2, () => pollerRuns(0.5)) });
+		expect(await failedSteps()).toEqual([]);
+		expect(calls2.some((u) => u.includes('runs?per_page=20'))).toBe(false);
+	});
+
+	it('a real outage still names watchdog_mailpoller, whatever the cross-check answers: only failed runs, no run, an old success, a run still going, a 500, broken JSON, a throw', async () => {
+		await seedCheckpoint(M1_KID, 1);
+		const ago = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString().replace('.000Z', 'Z');
+		const runs = (list: unknown[]) => () => new Response(JSON.stringify({ total_count: list.length, workflow_runs: list }), { status: 200 });
+		const recents: Array<[string, () => Response, number]> = [
+			['only failed runs', runs(Array.from({ length: 20 }, (_, i) => ({ status: 'completed', conclusion: 'failure', updated_at: ago(0.5 * (i + 1)) }))), 9],
+			['no run', runs([]), 9],
+			['an old success behind failures', runs([{ conclusion: 'failure', updated_at: ago(0.1) }, { conclusion: 'success', updated_at: ago(3.02) }]), 3.02],
+			['a success older than the first answer', runs([{ conclusion: 'success', updated_at: ago(12) }]), 9],
+			['a run still going', runs([{ status: 'in_progress', conclusion: null, updated_at: ago(0) }]), 9],
+			['a success without a readable time', runs([{ conclusion: 'success', updated_at: 'soon' }, { conclusion: 'success' }]), 9],
+			['a 500', () => new Response('{}', { status: 500 }), 9],
+			['broken JSON', () => new Response('<html>', { status: 200 }), 9],
+			['a throw', () => { throw new Error('github unreachable'); }, 9],
+		];
+		for (const [why, recent, age] of recents) {
+			await env.HALT_ARCHIVE!.prepare('DELETE FROM ho_record_proofs').run();
+			const fetch: Fetch = async (input, init) => (input.includes('runs?per_page=20') ? recent() : stub(200, [], () => pollerRuns(9))(input, init));
+			const h = await watchdog({ fetch });
+			expect(h.mailpoller_last_success_age_hours, why).toBe(age);
+			expect((await failedSteps()).map((x) => x.step), why).toEqual(['watchdog_mailpoller']);
+		}
+	});
+
 	it('B-470 T5: unknown is stale: no token, a 403, a throw, no successful run, or an unreadable time each name watchdog_mailpoller', async () => {
 		await seedCheckpoint(M1_KID, 1);
 		const cases: Array<{ why: string; e?: unknown; poller: () => Response | Promise<Response>; contains: string }> = [

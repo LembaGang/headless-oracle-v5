@@ -7969,6 +7969,10 @@ const WATCHDOG_MAILPOLLER_REPO = 'LembaGang/ho-mailwatch';
 const WATCHDOG_MAILPOLLER_WORKFLOW = 'poll.yml';
 const WATCHDOG_MAILPOLLER_MAX_AGE_HOURS = 3;
 const WATCHDOG_MAILPOLLER_URL = `https://api.github.com/repos/${WATCHDOG_MAILPOLLER_REPO}/actions/workflows/${WATCHDOG_MAILPOLLER_WORKFLOW}/runs?status=success&per_page=1`;
+// GitHub's status=success filter can answer from a stale index (28 Dec 2026: it named a run
+// 52 hours old while poll runs succeeded every 30 minutes). Before a stale answer names the
+// step, the newest runs are read without the filter and the newest success among them counts.
+const WATCHDOG_MAILPOLLER_RECENT_URL = `https://api.github.com/repos/${WATCHDOG_MAILPOLLER_REPO}/actions/workflows/${WATCHDOG_MAILPOLLER_WORKFLOW}/runs?per_page=20`;
 
 // L-04 (R455): from about 13 to 18 Dec 2026 GitHub stopped every job of the
 // account's private repositories for billing, and /record named the stale
@@ -8171,12 +8175,38 @@ export async function runWatchdog(env: Env, opts: { now?: Date; fetch?: HoFetch 
 					why = `GET ${WATCHDOG_MAILPOLLER_URL}: HTTP ${res.status}`;
 				} else {
 					const body = await res.json() as { workflow_runs?: Array<{ updated_at?: unknown }> };
-					const at = body.workflow_runs?.[0]?.updated_at;
-					if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) {
+					let at: unknown = body.workflow_runs?.[0]?.updated_at;
+					let readable = typeof at === 'string' && !Number.isNaN(Date.parse(at));
+					const stale = !readable || (now.getTime() - Date.parse(at as string)) / 3_600_000 > WATCHDOG_MAILPOLLER_MAX_AGE_HOURS;
+					if (stale) {
+						// Cross-check without the status filter; a failure here leaves the first answer standing.
+						try {
+							const res2 = await doFetch(WATCHDOG_MAILPOLLER_RECENT_URL, {
+								headers: {
+									'Authorization':        `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
+									'Accept':               'application/vnd.github+json',
+									'X-GitHub-Api-Version': '2022-11-28',
+									'User-Agent':           'headless-oracle-watchdog',
+								},
+								signal: AbortSignal.timeout(10_000),
+							});
+							if (res2.status === 200) {
+								const body2 = await res2.json() as { workflow_runs?: Array<{ conclusion?: unknown; updated_at?: unknown }> };
+								for (const r of body2.workflow_runs ?? []) {
+									if (r.conclusion !== 'success' || typeof r.updated_at !== 'string' || Number.isNaN(Date.parse(r.updated_at))) continue;
+									if (!readable || Date.parse(r.updated_at) > Date.parse(at as string)) {
+										at = r.updated_at;
+										readable = true;
+									}
+								}
+							}
+						} catch { /* keep the first answer */ }
+					}
+					if (!readable) {
 						why = `GitHub lists no successful run with a readable finish time (GET ${WATCHDOG_MAILPOLLER_URL})`;
 					} else {
-						pollerAt = at;
-						pollerAge = Math.round(((now.getTime() - Date.parse(at)) / 3_600_000) * 100) / 100;
+						pollerAt = at as string;
+						pollerAge = Math.round(((now.getTime() - Date.parse(at as string)) / 3_600_000) * 100) / 100;
 					}
 				}
 			} catch (err: unknown) {

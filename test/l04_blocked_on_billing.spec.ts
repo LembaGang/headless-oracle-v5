@@ -22,6 +22,8 @@ const TOKEN = 'github_pat_test_watchdog_0000';
 const GH = 'https://api.github.com/repos/';
 const POLLER_SUCCESS_URL = `${GH}LembaGang/ho-mailwatch/actions/workflows/poll.yml/runs?status=success&per_page=1`;
 const POLLER_NEWEST_URL = `${GH}LembaGang/ho-mailwatch/actions/workflows/poll.yml/runs?per_page=1`;
+// The watchdog's cross-check of a stale status=success answer (28 Dec 2026).
+const POLLER_RECENT_URL = `${GH}LembaGang/ho-mailwatch/actions/workflows/poll.yml/runs?per_page=20`;
 const POLLER_JOBS_URL = `${GH}LembaGang/ho-mailwatch/actions/runs/49717018600/jobs?per_page=30`;
 const SENTENCE = (repo: string, wf: string) => `Blocked on billing: GitHub Actions did not start the newest run of ${repo} ${wf} (no runner was assigned and no step ran, which is how GitHub stops jobs when the account's billing needs attention: a failed payment or a spending limit), so this check is paused, not failed, until billing is fixed.`;
 
@@ -56,6 +58,7 @@ function stub(a: Answers = {}, calls: string[] = [], mails: RequestInit[] = []):
 		if (input.includes('raw.githubusercontent.com/LembaGang/ho-radar')) return new Response('{}', { status: 200 });
 		if (input === POLLER_SUCCESS_URL) return successRun(a.pollerAge ?? 4.5);
 		if (input === POLLER_NEWEST_URL) return (a.newest ?? (() => json(RUNS)))();
+		if (input === POLLER_RECENT_URL) return (a.newest ?? (() => json(RUNS)))();
 		if (input === POLLER_JOBS_URL) return (a.jobs ?? (() => json(JOBS)))();
 		if (input === 'https://api.resend.com/emails') { mails.push(init ?? {}); return json({ id: 'x' }); }
 		return new Response('not routed', { status: 404 });
@@ -120,7 +123,7 @@ describe('L-04 (R455): blocked on billing', () => {
 		expect(b.message).toBe(SENTENCE('LembaGang/ho-mailwatch', 'poll.yml'));
 		expect(b.detail).toContain('4.5h ago; limit 3h');
 		// No check-runs call: the token's Actions permission covers all of it.
-		expect(calls.filter((u) => u.startsWith(GH))).toEqual([POLLER_SUCCESS_URL, POLLER_NEWEST_URL, POLLER_JOBS_URL]);
+		expect(calls.filter((u) => u.startsWith(GH))).toEqual([POLLER_SUCCESS_URL, POLLER_RECENT_URL, POLLER_NEWEST_URL, POLLER_JOBS_URL]);
 		// Non-failing: the health check's rule passes on it.
 		expect(recordProblems({ ...idx, newest: { date: '2026-11-02' } }, NOW)).toEqual([]);
 		// The other surfaces say the same.
