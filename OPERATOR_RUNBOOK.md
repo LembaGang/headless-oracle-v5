@@ -445,17 +445,29 @@ Without the key the worker answers posts of such logs with 503 `witness_key_unco
 batch; the watchdog names `watchdog_witness_anchors`. Everything else works.
 
 ### The next key, before anybody installs a client
-Make it with chirindo's `scripts/witness-next-key.mjs`, on two USB sticks that lie in two places, and
-leave no copy on a computer. The file has the key as `private_key_hex`, 64 lowercase hex, which is what
-step 2 below wants. (The same key stands in it as `jwk.d` in base64url. Turned into hex by hand, if ever needed:
-`node -p "Buffer.from(require('./witness-next-key.private.json').jwk.d,'base64url').toString('hex')"`.) Its SHA-256 goes to two places that must agree: the
-chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in `wrangler.toml`. That value never changes
-afterwards: each handover carries the pledge for the key after it.
+The founder makes it alone, in a PowerShell window of his own and never in an AI session, with chirindo's
+`scripts/witness-reserve-words.mjs new`: 24 words of BIP-39's list, written on paper and typed back. They are
+the key's 32 bytes and a checksum, no wallet. Two papers lie in two buildings, and the script's `check` with
+the line below has passed from each of them before a client is released. Its SHA-256, the `sha256:` line that the
+script prints, goes to two places that must agree: the chirindo package, and `WITNESS_FIRST_PLEDGE_SHA256` in
+`wrangler.toml`. That value never changes afterwards: each handover carries the pledge for the key after it.
+(`scripts/witness-next-key.mjs` makes the same as a file for two USB sticks; the file's `private_key_hex` is
+what step 2 below wants.)
 
 ### Changing it: planned, lost or stolen
 1. Offline, make the key that comes after the next one and take its SHA-256. Never use a key again: a
    pledge for one that is or was in use is refused. An id has only letters, digits, `_`, `.` and `-`.
 2. `npm run wrangler:guarded -- secret put WITNESS_LOG_NEXT_PRIVATE_KEY`: the next key's seed, 64 lowercase hex.
+   From paper the founder does it, in PowerShell, in a clone of this repository, with the pledge of the key in use:
+   ```powershell
+   npm.cmd run wrangler:guarded -- secret list
+   Set-PSReadLineOption -HistorySaveStyle SaveNothing; $OutputEncoding=[Text.Encoding]::ASCII
+   node <chirindo>\scripts\witness-reserve-words.mjs recover sha256:<pledge> | npm.cmd run wrangler:guarded -- secret put WITNESS_LOG_NEXT_PRIVATE_KEY
+   npm.cmd run wrangler:guarded -- secret list
+   ```
+   The first line shows that the token works. One wrong or unreadable word is found by itself. It is stored only
+   if wrangler said "Success! Uploaded secret" and the last line lists the name. The script also prints the
+   public half: that is `to_key` in step 3.
 3. In `wrangler.toml` `[vars]`, then deploy (reason: `planned`, `key_lost` or `key_stolen`):
    ```toml
    WITNESS_KEY_CHANGE = '{"from_key_id":"witness_2026_v1","from_key":"<hex>","to_key_id":"witness_2027_v1","to_key":"<hex>","reason":"planned","next_key_sha256":"sha256:<hex>"}'
