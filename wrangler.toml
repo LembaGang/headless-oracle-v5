@@ -71,7 +71,7 @@ LAUNCH_DATE = "2026-03-10T08:00:00Z"
 # package pins as next. Needed for the first change of the witness's key, and never changed
 # after that. The witness's keys themselves (WITNESS_LOG_*) are secrets: a variable of the
 # same name here would delete them at the next deploy.
-WITNESS_FIRST_PLEDGE_SHA256 = ""
+WITNESS_FIRST_PLEDGE_SHA256 = "sha256:556958ff1d86d66ff888965e9c6c28e28682fe943a8f7aa41c6280935141a3b8"
 # Auto-updated by scripts/sync-test-count.sh after test runs.
 TEST_COUNT = "2858"
 # Nasdaq Trader RSS is the CONSOLIDATED US halt feed: it carries NASDAQ-,
